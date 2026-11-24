@@ -27,6 +27,7 @@ import s3d.core.ShipSystem3D;
 import s3d.core.Ship3D;
 import s3d.core.Sim;
 import s3d.core.Tuning;
+import s3d.math.Frustum;
 import s3d.math.Mat4;
 import s3d.math.Quat;
 import s3d.math.Vec3;
@@ -39,6 +40,8 @@ public final class Renderer3D {
 	private static final Logger log = Global.getLogger(Renderer3D.class);
 
 	private Shader shipShader, fxShader, skyShader, starShader, shieldShader, holoShader, auraShader, retroShader;
+	/** Camera view-frustum culler for O(1) sphere culling before transform & draw calls. */
+	private final Frustum frustum = new Frustum();
 	/** The retro filter's low-res ship pass (render.retro, scope "ships"). */
 	private final RetroTarget retro = new RetroTarget();
 	/** Threat fragment swarms and Shrouded shrouds round their ships. */
@@ -57,6 +60,14 @@ public final class Renderer3D {
 
 	private final Mat4 model = new Mat4(), mvp = new Mat4(), vpRot = new Mat4(), identity = new Mat4();
 	private final Vec3 tmpA = new Vec3(), tmpB = new Vec3(), tmpC = new Vec3();
+	private final Vec3 sunNorm = new Vec3();
+	private final Quat shipDrawQ = new Quat(), shipDrawBank = new Quat();
+	private final Quat weaponRot = new Quat();
+	private final Vec3 weaponPos = new Vec3(), weaponUp = new Vec3();
+	private final float[] engineLookBuf = new float[8];
+	private final Quat sysDrawQ = new Quat(), sysDrawBank = new Quat();
+	private final Vec3 sysCamR = new Vec3(), sysCamU = new Vec3(), sysCamF = new Vec3(), sysGlowAt = new Vec3();
+	private final Vec3 beamOrigin = new Vec3(), beamSide = new Vec3(), beamToCam = new Vec3();
 
 	// Stats for the perf HUD
 	public int lastTriangles, lastShips;
@@ -197,6 +208,7 @@ public final class Renderer3D {
 		ensureDust(t.dustCount, t.dustRange);
 		lastTriangles = 0;
 		lastShips = 0;
+		frustum.update(cam.viewProj);
 
 		target.begin();
 		GL11.glClearColor(0f, 0f, 0f, 1f);
@@ -329,11 +341,11 @@ public final class Renderer3D {
 	private void drawSky(ChaseCamera cam, Tuning t, float aspect) {
 		Vec3 r = cam.rot.right(tmpA), u = cam.rot.up(tmpB), f = cam.rot.forward(tmpC);
 		float tanY = (float) Math.tan(cam.fovYRad * 0.5);
-		Vec3 sun = new Vec3(t.sunDir[0], t.sunDir[1], t.sunDir[2]).normalize();
+		sunNorm.set(t.sunDir[0], t.sunDir[1], t.sunDir[2]).normalize();
 		skyShader.use()
 				.set("u_right", r.x, r.y, r.z).set("u_up", u.x, u.y, u.z).set("u_fwd", f.x, f.y, f.z)
 				.set("u_tanX", tanY * aspect).set("u_tanY", tanY)
-				.set("u_sunDir", sun.x, sun.y, sun.z).set("u_sunColor", t.sunColor)
+				.set("u_sunDir", sunNorm.x, sunNorm.y, sunNorm.z).set("u_sunColor", t.sunColor)
 				.set("u_nebA", t.nebulaColorA).set("u_nebB", t.nebulaColorB).set("u_nebStrength", t.nebulaStrength);
 		GL11.glBegin(GL11.GL_QUADS);
 		GL11.glVertex2f(-1, -1);
@@ -399,12 +411,13 @@ public final class Renderer3D {
 				.set("u_fillColor", t.fillColor)
 				.set("u_camPos", cam.pos.x, cam.pos.y, cam.pos.z);
 		GL11.glEnable(GL11.GL_TEXTURE_2D);
-		Quat q = new Quat(), bank = new Quat();
+		Quat q = shipDrawQ, bank = shipDrawBank;
 		java.util.List<Ship3D> ghosts = null;
 		boolean commanding = cam.tacticalBlend() > 0.5f;
 		for (Ship3D s : sim.ships) {
 			if (s.noHull) continue; // attack / construction swarms: only their swarm is drawn
 			if (s.destroyed && commanding) continue; // tactical view: wrecks are clutter
+			if (!frustum.testSphere(s.pos.x, s.pos.y, s.pos.z, Math.max(s.radius, 120f) * s.scale)) continue;
 			if (s.phaseLevel > 0.01f) {
 				// Phased ships are drawn afterwards, see-through.
 				if (ghosts == null) ghosts = new java.util.ArrayList<>();
@@ -429,7 +442,7 @@ public final class Renderer3D {
 			if (sim.shuttleModel == null) sim.shuttleModel = ShipModel.get((ShipModel.Source) sim.shuttleModelSource, t);
 			ShipModel m = (ShipModel) sim.shuttleModel;
 			Vec3 d = sim.shuttle.dir;
-			Vec3 up = new Vec3(Math.abs(d.y) > 0.95f ? 1f : 0f, Math.abs(d.y) > 0.95f ? 0f : 1f, 0f);
+			Vec3 up = tmpA.set(Math.abs(d.y) > 0.95f ? 1f : 0f, Math.abs(d.y) > 0.95f ? 0f : 1f, 0f);
 			q.setLookRotation(d, up);
 			model.fromRotationTranslation(q, sim.shuttle.pos.x, sim.shuttle.pos.y, sim.shuttle.pos.z).scaleLocal(t.scaleFor("frigate"));
 			mvp.mul(cam.viewProj, model);
@@ -466,8 +479,8 @@ public final class Renderer3D {
 
 	/** Turret/hardpoint sprites as small relief meshes, pointing where the barrel is aimed. */
 	private void drawWeapons(Ship3D s, Tuning t, ChaseCamera cam) {
-		Quat wr = new Quat();
-		Vec3 wp = new Vec3();
+		Quat wr = weaponRot;
+		Vec3 wp = weaponPos;
 		for (WeaponMount mt : s.weapons) {
 			if (mt.model == null && mt.modelSource instanceof ShipModel.Source) mt.model = ShipModel.get((ShipModel.Source) mt.modelSource, t);
 			if (mt.gunModel == null && mt.gunModelSource instanceof ShipModel.Source) mt.gunModel = ShipModel.get((ShipModel.Source) mt.gunModelSource, t);
@@ -476,7 +489,7 @@ public final class Renderer3D {
 			mt.drawRot(s, wr);
 			drawPart((ShipModel) mt.model, wr, wp, s, cam);
 			if (mt.gunModel instanceof ShipModel) {
-				Vec3 up = wr.up(new Vec3()).scale(0.6f * s.scale);
+				Vec3 up = wr.up(weaponUp).scale(0.6f * s.scale);
 				drawPart((ShipModel) mt.gunModel, wr, up.add(wp), s, cam);
 			}
 		}
@@ -518,8 +531,8 @@ public final class Renderer3D {
 	private void drawEngines(Sim sim) {
 		Tuning t = sim.tuning;
 		ChaseCamera cam = sim.camera;
-		Vec3 camR = cam.rot.right(new Vec3()), camU = cam.rot.up(new Vec3());
-		float[] look = new float[8];
+		Vec3 camR = cam.rot.right(tmpA), camU = cam.rot.up(tmpB);
+		float[] look = engineLookBuf;
 
 		fxShader.set("u_mode", 1);
 		GL11.glBegin(GL11.GL_QUADS);
@@ -536,7 +549,7 @@ public final class Renderer3D {
 
 		fxShader.set("u_mode", 2);
 		GL11.glBegin(GL11.GL_QUADS);
-		Vec3 p = new Vec3();
+		Vec3 p = tmpC;
 		for (Ship3D s : sim.ships) {
 			if (s.noHull) continue;
 			engineLook(s, look);
@@ -636,8 +649,8 @@ public final class Renderer3D {
 			targetJitter.put(sys.sysTarget, new float[] {c[0], c[1], c[2], c[3], sys.effect, sys.look.targetJitterCopies, sys.look.targetJitterRange});
 		}
 		boolean begun = false;
-		Quat q = new Quat(), bank = new Quat();
-		Vec3 camR = cam.rot.right(new Vec3()), camU = cam.rot.up(new Vec3()), camF = cam.rot.forward(new Vec3());
+		Quat q = sysDrawQ, bank = sysDrawBank;
+		Vec3 camR = cam.rot.right(sysCamR), camU = cam.rot.up(sysCamU), camF = cam.rot.forward(sysCamF);
 		for (Ship3D s : sim.ships) {
 			if (s.destroyed) continue;
 			ShipSystem3D sys = s.system;
@@ -692,7 +705,7 @@ public final class Renderer3D {
 		if (!glowSpots.isEmpty()) { // the weapon glows' soft halos, so they read at a distance too
 			fxShader.set("u_mode", 2);
 			GL11.glBegin(GL11.GL_QUADS);
-			Vec3 at = new Vec3();
+			Vec3 at = sysGlowAt;
 			for (float[] g : glowSpots) {
 				GL11.glColor4f(g[4], g[5], g[6], g[7]);
 				quad(at.set(g[0], g[1], g[2]), camR, camU, g[3]);
@@ -879,6 +892,7 @@ public final class Renderer3D {
 		Quat q = new Quat();
 		Vec3 up = new Vec3();
 		for (Missile3D ms : sim.combat.missiles) {
+			if (!frustum.testSphere(ms.pos.x, ms.pos.y, ms.pos.z, Math.max(ms.spec.missileRadius, 50f))) continue;
 			WeaponSpec3D w = ms.spec;
 			if (w.missileModel == null && w.missileModelSource instanceof ShipModel.Source) {
 				w.missileModel = ShipModel.get((ShipModel.Source) w.missileModelSource, t);
@@ -971,6 +985,7 @@ public final class Renderer3D {
 		for (Ship3D s : sim.ships) {
 			ShieldFlux sf = s.flux;
 			if (s.destroyed || sf == null || !sf.shieldUp()) continue;
+			if (!frustum.testSphere(s.pos.x, s.pos.y, s.pos.z, sf.radius * s.scale)) continue;
 			if (!any) {
 				shieldShader.use().set("u_vp", cam.viewProj).set("u_cam", cam.pos.x, cam.pos.y, cam.pos.z);
 				any = true;
@@ -1029,8 +1044,8 @@ public final class Renderer3D {
 
 	private void drawBeams(Sim sim) {
 		ChaseCamera cam = sim.camera;
-		Vec3 o = new Vec3();
-		Vec3 camR = cam.rot.right(new Vec3()), camU = cam.rot.up(new Vec3());
+		Vec3 o = beamOrigin;
+		Vec3 camR = cam.rot.right(tmpA), camU = cam.rot.up(tmpB);
 		java.util.List<Combat.PayloadBeam> payloads = sim.combat.payloads;
 		fxShader.set("u_mode", 6);
 		GL11.glBegin(GL11.GL_QUADS);
@@ -1073,18 +1088,23 @@ public final class Renderer3D {
 	}
 
 	/** One camera-facing beam ribbon from o to end (inside a QUADS batch, fx mode 6). */
-	private static void beamRibbon(ChaseCamera cam, Vec3 o, Vec3 end, float width, float[] fringe, float[] core, float alpha) {
+	private void beamRibbon(ChaseCamera cam, Vec3 o, Vec3 end, float width, float[] fringe, float[] core, float alpha) {
 		float dx = end.x - o.x, dy = end.y - o.y, dz = end.z - o.z;
-		if (dx * dx + dy * dy + dz * dz < 1f) return;
-		Vec3 side = new Vec3(dx, dy, dz).cross(new Vec3(cam.pos).sub(o));
-		if (side.lengthSq() < 1e-6f) return;
-		side.normalize().scale(width * 0.5f);
+		float len2 = dx * dx + dy * dy + dz * dz;
+		if (len2 < 1f) return;
+		float mx = (o.x + end.x) * 0.5f, my = (o.y + end.y) * 0.5f, mz = (o.z + end.z) * 0.5f;
+		float rBeam = (float) Math.sqrt(len2) * 0.5f + width;
+		if (!frustum.testSphere(mx, my, mz, rBeam)) return;
+		beamToCam.set(cam.pos).sub(o);
+		beamSide.set(dx, dy, dz).cross(beamToCam);
+		if (beamSide.lengthSq() < 1e-6f) return;
+		beamSide.normalize().scale(width * 0.5f);
 		GL11.glColor4f(fringe[0], fringe[1], fringe[2], alpha);
 		GL14.glSecondaryColor3f(core[0], core[1], core[2]);
-		GL11.glTexCoord2f(0, 0); GL11.glVertex3f(o.x - side.x, o.y - side.y, o.z - side.z);
-		GL11.glTexCoord2f(0, 1); GL11.glVertex3f(o.x + side.x, o.y + side.y, o.z + side.z);
-		GL11.glTexCoord2f(1, 1); GL11.glVertex3f(end.x + side.x, end.y + side.y, end.z + side.z);
-		GL11.glTexCoord2f(1, 0); GL11.glVertex3f(end.x - side.x, end.y - side.y, end.z - side.z);
+		GL11.glTexCoord2f(0, 0); GL11.glVertex3f(o.x - beamSide.x, o.y - beamSide.y, o.z - beamSide.z);
+		GL11.glTexCoord2f(0, 1); GL11.glVertex3f(o.x + beamSide.x, o.y + beamSide.y, o.z + beamSide.z);
+		GL11.glTexCoord2f(1, 1); GL11.glVertex3f(end.x + beamSide.x, end.y + beamSide.y, end.z + beamSide.z);
+		GL11.glTexCoord2f(1, 0); GL11.glVertex3f(end.x - beamSide.x, end.y - beamSide.y, end.z - beamSide.z);
 	}
 
 	/** Glow at a beam's muzzle, and at its far end while it's hitting something (fx mode 2). */

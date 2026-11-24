@@ -529,11 +529,13 @@ public final class Sim {
 	 * its shield/hull radius soon, and enemy beams on it. Returns the damage-weighted amount and
 	 * writes the direction it's coming from (world).
 	 */
+	private final Vec3 threatRel = new Vec3(), threatRv = new Vec3();
+
 	public float threat(Ship3D s, Vec3 dirOut) {
 		dirOut.set(0f, 0f, 0f);
 		float total = 0f;
 		float reach = Math.max(s.radius, s.flux != null ? s.flux.radius * s.scale : 0f) * 1.2f;
-		Vec3 rel = new Vec3(), rv = new Vec3();
+		Vec3 rel = threatRel, rv = threatRv;
 		for (Projectile p : combat.projectiles) {
 			if (p.source == null || p.source.owner == s.owner) continue;
 			total += incoming(s, p.pos, p.vel, p.spec.damage * p.spec.shieldMult, 1.2f, reach, rel, rv, dirOut);
@@ -637,9 +639,11 @@ public final class Sim {
 	 * apart (lighter one moves more), bounce off each other by mass, and take damage from the closing
 	 * speed. Fighters don't collide with ships (as in vanilla); phased ships pass through.
 	 */
+	private final Vec3 colN = new Vec3(), colContact = new Vec3(), colP = new Vec3();
+
 	private void resolveCollisions(float dt) {
 		if (dt <= 0f) return;
-		Vec3 n = new Vec3(), contact = new Vec3(), p = new Vec3();
+		Vec3 n = colN, contact = colContact, p = colP;
 		for (int i = 0; i < ships.size(); i++) {
 			Ship3D a = ships.get(i);
 			if (a.fighter || a.phased || a.volume == null) continue;

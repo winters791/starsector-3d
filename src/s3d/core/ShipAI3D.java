@@ -335,7 +335,10 @@ public final class ShipAI3D {
 	private float gunsOn(Sim sim, Ship3D s, Ship3D o, Vec3 p, float margin, Vec3 awayOut) {
 		if (o.owner == s.owner || o.destroyed || o.fighter || o.weapons.isEmpty()) return 0f;
 		float dx = p.x - o.pos.x, dy = p.y - o.pos.y, dz = p.z - o.pos.z;
-		float dist = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+		float reach = gunReach(o, sim.tuning) + margin;
+		float d2 = dx * dx + dy * dy + dz * dz;
+		if (d2 > reach * reach) return 0f;
+		float dist = (float) Math.sqrt(d2);
 		float dps = gunsReaching(o, dist - o.radius * MOUNT_OFFSET - margin, sim.tuning);
 		if (dps <= 0f) return 0f;
 		if (o.flux != null && o.flux.disabled()) dps *= 0.25f;
@@ -505,7 +508,8 @@ public final class ShipAI3D {
 		float cau = cautionOf(t);
 		if (cau <= 0f || gunsOnUsOthers <= 0f || awayDir.lengthSq() < 1e-6f) return cautionUrgeDebug = 0f;
 		// Aggression: guns that don't outgun us are shrugged off, and less so while we're ahead in the duel.
-		float out = outgunned(gunsOnUsOthers) - 0.35f * Math.min(1f, aggressionOf(t));
+		float out = outgunned(gunsOnUsOthers) - 0.35f * Math.min(1f, aggressionOf(t)) * (1f - cau);
+		if (cau >= 0.9f) out = Math.max(out, 0.8f);
 		if (out <= 0f) return cautionUrgeDebug = 0f;
 		return cautionUrgeDebug = cau * Math.min(2f, out) * (1f - 0.5f * Math.max(0f, duel));
 	}
@@ -514,8 +518,8 @@ public final class ShipAI3D {
 	private void strafeAway(Ship3D s, float urge) {
 		Vec3 local = s.rot.inverseRotate(tH.set(awayDir).normalize(), tH);
 		float k = Math.min(1f, urge);
-		c.strafeX = FlightModel.clamp(c.strafeX + local.x * k, -1f, 1f);
-		c.strafeY = FlightModel.clamp(c.strafeY + local.y * k * 0.7f, -1f, 1f);
+		c.strafeX = FlightModel.clamp(c.strafeX * (1f - k * 0.7f) + local.x * k, -1f, 1f);
+		c.strafeY = FlightModel.clamp(c.strafeY * (1f - k * 0.7f) + local.y * k * 0.7f, -1f, 1f);
 	}
 
 	/** One frame: pick a target, steer, move and fight. */
@@ -898,7 +902,7 @@ public final class ShipAI3D {
 			c.strafeX = jinkX * k;
 			c.strafeY = jinkY * k;
 			if (move == Move.FLANK) {
-				flank(s, toN);
+				flank(sim, s, toN);
 				if (activity == Activity.ENGAGE) activity = Activity.FLANK;
 			}
 			float urge = cautionUrge(t);
@@ -1339,6 +1343,7 @@ public final class ShipAI3D {
 			plans[Move.PASS.ordinal()]++;
 			planLeft = 40f; // a pass plan ends itself
 			randomPerpendicular(tB.set(target.pos).sub(s.pos).normalize(), passSide);
+			if (cau > 0f && awayDir.lengthSq() > 1e-6f && passSide.dot(awayDir) < 0f) passSide.scale(-1f);
 			return;
 		}
 		if (rng.nextFloat() < t.aiFlankChance && pickStation(sim, s)) move = Move.FLANK;
@@ -1390,7 +1395,10 @@ public final class ShipAI3D {
 		float cau = cautionOf(sim.tuning);
 		if (cau > 0f) {
 			Vec3 spot = tH.set(target.pos).addScaled(dir, Math.max(engageRange, target.pos.distance(s.pos)));
-			score -= cau * 0.8f * Math.min(2f, outgunned(exposure(sim, s, spot, target, 0f, null)));
+			float exp = exposure(sim, s, spot, target, 150f + s.radius, null);
+			if (exp > 0f) {
+				score -= cau * (10.0f + 5.0f * Math.min(2f, outgunned(exp)));
+			}
 		}
 		return score;
 	}
@@ -1413,7 +1421,7 @@ public final class ShipAI3D {
 	}
 
 	/** FLANK: strafe round the target toward the station, keeping the nose on it; HOLD once there. */
-	private void flank(Ship3D s, Vec3 toN) {
+	private void flank(Sim sim, Ship3D s, Vec3 toN) {
 		Vec3 station = target.rot.rotate(stationLocal, tE);
 		Vec3 bearing = tF.set(toN).scale(-1f);
 		float cos = FlightModel.clamp(station.dot(bearing), -1f, 1f);
@@ -1426,6 +1434,10 @@ public final class ShipAI3D {
 		Vec3 slide = station.addScaled(bearing, -cos);
 		if (slide.lengthSq() < 1e-6f) randomPerpendicular(bearing, slide);
 		slide.normalize();
+		if (cautionOf(sim.tuning) > 0f && awayDir.lengthSq() > 1e-6f && slide.dot(awayDir) < -0.1f) {
+			move = Move.HOLD;
+			return;
+		}
 		Vec3 local = s.rot.inverseRotate(slide, tF);
 		float k = Math.min(1f, angle / (float) Math.toRadians(35f));
 		c.strafeX = FlightModel.clamp(local.x * k + jinkX * 0.3f, -1f, 1f);
@@ -1452,6 +1464,7 @@ public final class ShipAI3D {
 				passSide.addScaled(toN, -passSide.dot(toN));
 				if (passSide.lengthSq() < 1e-4f) randomPerpendicular(toN, passSide);
 				passSide.normalize();
+				if (cautionOf(sim.tuning) > 0f && awayDir.lengthSq() > 1e-6f && passSide.dot(awayDir) < 0f) passSide.scale(-1f);
 				Vec3 lead = tE;
 				if (!Combat.interceptCurved(s.pos, s.vel, target.pos, target.vel, target.accel, Math.max(50f, leadSpeed), lead)) lead.set(target.pos);
 				lead.sub(s.pos).normalize();
@@ -2237,29 +2250,32 @@ public final class ShipAI3D {
 		for (Ship3D o : sim.ships) {
 			if (o == s || o.destroyed) continue;
 			if (o.fighter && !s.fighter) continue; // ships don't swerve for fighters
-			Vec3 away = tC.set(s.pos).sub(o.pos);
-			float dNow = away.length(), d = dNow;
-			if (o.fixedPart() && dNow - o.extent() > s.radius * 1.6f + 80f + s.vel.length()) continue; // well clear of all of it
-			// A station section or core doesn't move: keep clear of its real shape plus our own size
-			// (its collision circle can be far bigger than the hull, and at station scale a margin
-			// proportional to it would keep us out of gun range).
-			float clear = !o.fixedPart() ? (s.radius + o.radius) * 1.6f
-					: (d > 1e-3f ? structureReach(o, tE.set(away).scale(1f / d), s.radius / d) : o.radius) + s.radius * 1.6f + 80f;
-			if (o.fixedPart()) {
-				// It won't get out of the way: keep clear of where we'll be in a second, too (at speed a ship
-				// carries well past the point where it starts to turn away).
+			float dx = s.pos.x - o.pos.x, dy = s.pos.y - o.pos.y, dz = s.pos.z - o.pos.z;
+			float d2 = dx * dx + dy * dy + dz * dz;
+			if (!o.fixedPart()) {
+				float clear = (s.radius + o.radius) * 1.6f;
+				if (d2 >= clear * clear || d2 < 1e-6f) continue;
+				float dNow = (float) Math.sqrt(d2);
+				Vec3 away = tC.set(dx, dy, dz);
+				float k = (clear - dNow) / clear;
+				push.addScaled(away.scale(1f / dNow), k * 2.5f);
+				Vec3 local = s.rot.inverseRotate(away, tD);
+				c.strafeX = FlightModel.clamp(c.strafeX + Math.signum(local.x) * k * 2f, -1f, 1f);
+				c.strafeY = FlightModel.clamp(c.strafeY + Math.signum(local.y) * k * 2f, -1f, 1f);
+			} else {
+				float dNow = (float) Math.sqrt(d2), d = dNow;
+				if (dNow - o.extent() > s.radius * 1.6f + 80f + s.vel.length()) continue;
+				Vec3 away = tC.set(dx, dy, dz);
+				float clear = (d > 1e-3f ? structureReach(o, tE.set(away).scale(1f / d), s.radius / d) : o.radius) + s.radius * 1.6f + 80f;
 				float ax = away.x + s.vel.x, ay = away.y + s.vel.y, az = away.z + s.vel.z;
 				d = Math.min(d, (float) Math.sqrt(ax * ax + ay * ay + az * az));
+				if (d >= clear || dNow < 1e-3f) continue;
+				float k = Math.min(2f, (clear - d) / (s.radius * 1.6f + 80f));
+				push.addScaled(away.scale(1f / dNow), k * 2.5f);
+				Vec3 local = s.rot.inverseRotate(away, tD);
+				c.strafeX = FlightModel.clamp(c.strafeX + Math.signum(local.x) * k * 2f, -1f, 1f);
+				c.strafeY = FlightModel.clamp(c.strafeY + Math.signum(local.y) * k * 2f, -1f, 1f);
 			}
-			if (d >= clear || dNow < 1e-3f) continue;
-			// Near a structure, how far into the margin round its hull we are (not into its whole reach, which
-			// at station scale made the push too weak to stop ships scraping a section next to their target).
-			float k = !o.fixedPart() ? (clear - d) / clear : Math.min(2f, (clear - d) / (s.radius * 1.6f + 80f));
-			push.addScaled(away.scale(1f / dNow), k * 2.5f);
-			// Strafe out of the way too, which works even while the nose is busy.
-			Vec3 local = s.rot.inverseRotate(away, tD);
-			c.strafeX = FlightModel.clamp(c.strafeX + Math.signum(local.x) * k * 2f, -1f, 1f);
-			c.strafeY = FlightModel.clamp(c.strafeY + Math.signum(local.y) * k * 2f, -1f, 1f);
 		}
 		if (push.lengthSq() > 0f) want.add(push).normalize();
 	}

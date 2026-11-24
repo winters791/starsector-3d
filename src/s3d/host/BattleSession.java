@@ -91,6 +91,10 @@ final class BattleSession extends Session3D {
 
 	/** Vanilla ship -> its 3D twin. */
 	private final Map<ShipAPI, Ship3D> twins = new IdentityHashMap<>();
+	private final Set<ShipAPI> presentShips = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+	private final List<Map.Entry<ShipAPI, Ship3D>> entryList = new ArrayList<>();
+	private final Vector2f scratch2D = new Vector2f();
+	private final Vec3 scratchForward = new Vec3();
 	/** Every vanilla ship we've taken control of, with its original collision class (for hand-back). */
 	private final Map<ShipAPI, CollisionClass> frozen = new IdentityHashMap<>();
 	/** Frozen but not in 3D (fighters, escape pods): parked here. */
@@ -193,8 +197,8 @@ final class BattleSession extends Session3D {
 	protected void managePuppets(float realDt) {
 		if (handedBack) return;
 		clock += realDt;
-		Set<ShipAPI> present = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-		present.addAll(engine.getShips());
+		presentShips.clear();
+		presentShips.addAll(engine.getShips());
 		// Ships first, then modules (their parent's twin must exist), then fighters (so a wing
 		// launched this frame finds its carrier's twin, which may be a station's hangar module).
 		spawnRequested();
@@ -219,10 +223,13 @@ final class BattleSession extends Session3D {
 			}
 		}
 		settleNewcomers();
-		for (Map.Entry<ShipAPI, Ship3D> e : new ArrayList<>(twins.entrySet())) {
+		entryList.clear();
+		entryList.addAll(twins.entrySet());
+		for (int i = 0; i < entryList.size(); i++) {
+			Map.Entry<ShipAPI, Ship3D> e = entryList.get(i);
 			ShipAPI ship = e.getKey();
 			if (finished.contains(ship)) continue;
-			if (!present.contains(ship)) {
+			if (!presentShips.contains(ship)) {
 				// Vanilla took it out on its own (it shouldn't); drop the twin so the two sides agree.
 				if (e.getValue().fighter) log.info("S3D: " + e.getValue().name + " (fighter/drone) left the vanilla battle; removing its 3D twin");
 				else log.warn("S3D: " + e.getValue().name + " left the vanilla battle by itself; removing its 3D twin");
@@ -713,18 +720,18 @@ final class BattleSession extends Session3D {
 	private void syncPuppet(ShipAPI ship, Ship3D s) {
 		if (s.parent != null) return;
 		if (s.anchored) {
-			Vec3 f = s.rot.forward(new Vec3());
+			s.rot.forward(scratchForward);
 			ship.getVelocity().set(0f, 0f);
 			ship.setAngularVelocity(0f);
-			if (f.x * f.x + f.z * f.z > 1e-4f) ship.setFacing((float) Math.toDegrees(Math.atan2(-f.z, f.x)));
+			if (scratchForward.x * scratchForward.x + scratchForward.z * scratchForward.z > 1e-4f) ship.setFacing((float) Math.toDegrees(Math.atan2(-scratchForward.z, scratchForward.x)));
 			return;
 		}
-		Vector2f p = to2D(s.pos, new Vector2f());
+		Vector2f p = to2D(s.pos, scratch2D);
 		ship.getLocation().set(p);
 		ship.getVelocity().set(0f, 0f);
 		ship.setAngularVelocity(0f);
-		Vec3 f = s.rot.forward(new Vec3());
-		if (f.x * f.x + f.z * f.z > 1e-4f) ship.setFacing((float) Math.toDegrees(Math.atan2(-f.z, f.x)));
+		s.rot.forward(scratchForward);
+		if (scratchForward.x * scratchForward.x + scratchForward.z * scratchForward.z > 1e-4f) ship.setFacing((float) Math.toDegrees(Math.atan2(-scratchForward.z, scratchForward.x)));
 	}
 
 	private Vector2f to2D(Vec3 pos, Vector2f out) {
@@ -749,7 +756,10 @@ final class BattleSession extends Session3D {
 		boolean writeArmor = armorTimer <= 0f;
 		if (writeArmor) armorTimer = 0.5f;
 
-		for (Map.Entry<ShipAPI, Ship3D> e : new ArrayList<>(twins.entrySet())) {
+		entryList.clear();
+		entryList.addAll(twins.entrySet());
+		for (int i = 0; i < entryList.size(); i++) {
+			Map.Entry<ShipAPI, Ship3D> e = entryList.get(i);
 			ShipAPI ship = e.getKey();
 			Ship3D s = e.getValue();
 			if (finished.contains(ship)) continue;

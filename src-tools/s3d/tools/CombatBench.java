@@ -3882,6 +3882,10 @@ public final class CombatBench {
 	}
 
 	/** Two AI fleets start 5000 apart and fight: both sides must engage, kill, and stay in the fight area. */
+	static void aiSkirmish(File game, Map<String, GameData.Hull> hulls, Tuning t) throws Exception {
+		aiSkirmish(game, hulls, t, 0, true);
+	}
+
 	static void aiSkirmish(File game, Map<String, GameData.Hull> hulls, Tuning t, int seedOff, boolean report) throws Exception {
 		s3d.core.Sim sim = new s3d.core.Sim(t);
 		String[] mix = {"wolf", "lasher", "hammerhead", "eagle"};
@@ -4412,13 +4416,15 @@ public final class CombatBench {
 	static void aiLoad(File game, Tuning t) throws Exception {
 		LoadRun first = aiLoadBattle(game, t, 1000);
 		LoadRun run = aiLoadBattle(game, t, 0);
-		System.out.printf("   first battle in this JVM (JIT warm-up, not judged): avg %.2f ms, worst %.2f ms, %s%n", first.avg(), first.worstNs / 1e6f, first.summary());
+		first.sort();
+		run.sort();
+		System.out.printf("   first battle in this JVM (JIT warm-up, not judged): p50 %.2f ms, p95 %.2f ms, p99 %.2f ms (avg %.2f ms, worst %.2f ms), %s%n", first.p(0.50), first.p(0.95), first.p(0.99), first.avg(), first.worstNs / 1e6f, first.summary());
 		if (first.worstFrame != null) System.out.println("     worst:" + first.worstFrame);
-		System.out.printf("   judged battle: %s; GC in %d of %d frames, %.0f KB allocated per frame%n", run.summary(), run.gcFrames, run.frames, run.allocBytes / 1024f / run.frames);
+		System.out.printf("   judged battle: p50 %.2f ms, p95 %.2f ms, p99 %.2f ms (avg %.2f ms, worst %.2f ms); %s; GC in %d of %d frames, %.0f KB allocated per frame%n", run.p(0.50), run.p(0.95), run.p(0.99), run.avg(), run.worstNs / 1e6f, run.summary(), run.gcFrames, run.frames, run.allocBytes / 1024f / run.frames);
 		for (String f : run.slowFrames) System.out.println(f);
 		System.out.printf("   manoeuvres: %d gun runs, %d flanking moves%n", run.runs, run.flanks);
-		check("AI 15v15 + 40 fighters sim cost", run.avg() < 4f && run.slow <= 3, String.format("%d ships + %d fighters, avg %.2f ms, worst %.2f ms (at %.0f s), %d frames over 8 ms, up to %d shots in flight, %d destroyed in 90 s",
-				run.ships, run.fighters, run.avg(), run.worstNs / 1e6f, run.worstAt, run.slow, run.maxProj, run.dead));
+		check("AI 15v15 + 40 fighters sim cost", run.avg() < 4f && run.slow <= 3, String.format("%d ships + %d fighters, p50 %.2f ms, p95 %.2f ms, p99 %.2f ms (avg %.2f ms, worst %.2f ms at %.0f s), %d frames over 8 ms, up to %d shots in flight, %d destroyed in 90 s",
+				run.ships, run.fighters, run.p(0.50), run.p(0.95), run.p(0.99), run.avg(), run.worstNs / 1e6f, run.worstAt, run.slow, run.maxProj, run.dead));
 		check("AI 15v15 state stays finite", first.nan == null && run.nan == null,
 				first.nan != null ? "first battle: " + first.nan : run.nan != null ? run.nan : "positions, velocities, aim, flux, shots and missiles finite in both battles");
 	}
@@ -4430,9 +4436,20 @@ public final class CombatBench {
 		float worstAt;
 		String nan, worstFrame;
 		final java.util.List<String> slowFrames = new java.util.ArrayList<>();
+		final java.util.List<Long> latencies = new java.util.ArrayList<>();
 
 		float avg() {
 			return totalNs / 1e6f / frames;
+		}
+
+		float p(double q) {
+			if (latencies.isEmpty()) return 0f;
+			int idx = (int) Math.min(latencies.size() - 1, Math.max(0, Math.round(latencies.size() * q)));
+			return latencies.get(idx) / 1e6f;
+		}
+
+		void sort() {
+			java.util.Collections.sort(latencies);
 		}
 
 		String summary() {
@@ -4507,6 +4524,7 @@ public final class CombatBench {
 			if (time <= 5f) continue;
 			r.frames++;
 			r.totalNs += ns;
+			r.latencies.add(ns);
 			r.allocBytes += alloc;
 			if (gcCount > 0) r.gcFrames++;
 			boolean slow = ns > 8_000_000L;
@@ -4617,7 +4635,7 @@ public final class CombatBench {
 			{
 				s3d.core.Sim sim = new s3d.core.Sim(t);
 				Ship3D hh = armed(game, hulls, t, "hammerhead", "hammerhead", 0);
-				hh.ai = new s3d.core.ShipAI3D(5);
+				hh.ai = new s3d.core.ShipAI3D(1);
 				hh.ai.caution = cau;
 				hh.ai.opportunism = 0f;
 				hh.pos.set(0f, 0f, 1800f);

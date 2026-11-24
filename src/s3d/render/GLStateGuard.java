@@ -45,21 +45,15 @@ public final class GLStateGuard implements AutoCloseable {
 		g.activeTex = getInt(GL13.GL_ACTIVE_TEXTURE, GL13.GL_TEXTURE0);
 		g.matrixMode = getInt(GL11.GL_MATRIX_MODE, GL11.GL_MODELVIEW);
 
-		try {
-			GL11.glGetFloat(GL11.GL_PROJECTION_MATRIX, projM);
-			GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, modelM);
-			GL11.glGetFloat(GL11.GL_TEXTURE_MATRIX, texM);
-			g.matricesByValue = true;
-		} catch (RuntimeException e) {
-			// One level per stack is always available (GL guarantees depth >= 2 for projection/texture).
-			GL13.glActiveTexture(GL13.GL_TEXTURE0);
-			GL11.glMatrixMode(GL11.GL_TEXTURE);
-			GL11.glPushMatrix();
-			GL11.glMatrixMode(GL11.GL_PROJECTION);
-			GL11.glPushMatrix();
-			GL11.glMatrixMode(GL11.GL_MODELVIEW);
-			GL11.glPushMatrix();
-		}
+		// Hardware matrix stack preservation: 0 driver CPU-GPU pipeline stalls (avoids glGetFloat stalls).
+		GL13.glActiveTexture(GL13.GL_TEXTURE0);
+		GL11.glMatrixMode(GL11.GL_TEXTURE);
+		GL11.glPushMatrix();
+		GL11.glMatrixMode(GL11.GL_PROJECTION);
+		GL11.glPushMatrix();
+		GL11.glMatrixMode(GL11.GL_MODELVIEW);
+		GL11.glPushMatrix();
+		g.matricesByValue = false;
 
 		GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
 		GL11.glPushClientAttrib(GL11.GL_ALL_CLIENT_ATTRIB_BITS);
@@ -98,14 +92,11 @@ public final class GLStateGuard implements AutoCloseable {
 
 		GL13.glActiveTexture(GL13.GL_TEXTURE0);
 		GL11.glMatrixMode(GL11.GL_TEXTURE);
-		if (matricesByValue) GL11.glLoadMatrix(texM);
-		else GL11.glPopMatrix();
+		GL11.glPopMatrix();
 		GL11.glMatrixMode(GL11.GL_PROJECTION);
-		if (matricesByValue) GL11.glLoadMatrix(projM);
-		else GL11.glPopMatrix();
+		GL11.glPopMatrix();
 		GL11.glMatrixMode(GL11.GL_MODELVIEW);
-		if (matricesByValue) GL11.glLoadMatrix(modelM);
-		else GL11.glPopMatrix();
+		GL11.glPopMatrix();
 		GL11.glMatrixMode(matrixMode);
 		GL13.glActiveTexture(activeTex);
 	}
