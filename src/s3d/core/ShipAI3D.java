@@ -118,6 +118,9 @@ public final class ShipAI3D {
 	private float planLeft, rangeBias, throttleBias, orbitTilt;
 	/** Weave: the local strafe being flown (x starboard, y up) and the one it's easing toward. */
 	private float jinkX, jinkY, jinkGoalX, jinkGoalY, jinkLeft;
+	/** Deferred mutations computed in parallel decide() and applied serially in commit(). */
+	private boolean pendingToggleShield, pendingVent, pendingActivateSys, pendingActivateCloak, pendingShotAtShip;
+	private float pendingThrottle;
 	/** FLANK: where to fight from, as a direction from the target in the target's own frame. */
 	private final Vec3 stationLocal = new Vec3();
 	/** PASS: 0 run in, 1 run out, 2 come about; which side of the target to pass on (world). */
@@ -541,6 +544,16 @@ public final class ShipAI3D {
 			turretStep(sim, s, dt);
 			return;
 		}
+		decide(sim, s, dt);
+		commit(sim, s, dt);
+	}
+
+	/** Phase 1 (thread-safe, read-only on other ships): compute target, flux/system intents, flight controls, and weapon aim. */
+	public void decide(Sim sim, Ship3D s, float dt) {
+		Tuning t = sim.tuning;
+		if (!profiled) profile(s, t);
+		if (dt <= 0f) return;
+		reckless = s.sysReckless;
 		retarget -= dt;
 		giveUpLeft -= dt;
 		if (giveUpLeft <= 0f) giveUp = null;
@@ -568,8 +581,8 @@ public final class ShipAI3D {
 		duel = target != null ? advantage(sim, s) : 0f;
 		c.clearAxes();
 		c.autoLevel = true;
-		manageFlux(sim, s, dt);
-		manageSystems(sim, s);
+		decideFlux(sim, s, dt);
+		decideSystems(sim, s);
 
 		Vec3 want = tA; // desired nose direction (world)
 		float throttle;
@@ -609,9 +622,26 @@ public final class ShipAI3D {
 		if (!s.retreatOrdered && order != null && order.kind == Order3D.Kind.AVOID) keepOut(s, order, want);
 		avoidCollisions(sim, s, want);
 		steer(s, want);
-		s.throttle = FlightModel.approach(s.throttle, throttle, 1.5f * dt);
-		FlightModel.step(s, c, t, dt);
-		fireWeapons(sim, s, dt);
+		pendingThrottle = throttle;
+		decideWeapons(sim, s);
+	}
+
+	/** Phase 2 (serial, deterministic): apply flux/system toggles, flight step, and weapon firing. */
+	public void commit(Sim sim, Ship3D s, float dt) {
+		if (dt <= 0f) return;
+		if (pendingToggleShield && s.flux != null) s.flux.toggleShield();
+		if (pendingVent && s.flux != null) s.flux.vent();
+		if (pendingActivateSys && s.system != null) s.system.activate(s);
+		if (pendingActivateCloak && s.cloak != null) s.cloak.activate(s);
+		s.throttle = FlightModel.approach(s.throttle, pendingThrottle, 1.5f * dt);
+		FlightModel.step(s, c, sim.tuning, dt);
+		boolean shotAtShip = false;
+		for (int i = 0; i < s.weapons.size(); i++) {
+			WeaponMount m = s.weapons.get(i);
+			sim.combat.stepMount(s, m, m.aiEngage ? m.aiAim : null, m.aiFire, m.aiTarget, dt, sim.tuning);
+			if (!m.spec.pd && m.aiTarget != null && !m.aiTarget.fighter && (m.firedThisFrame || m.beamFiring)) shotAtShip = true;
+		}
+		sinceFired = shotAtShip ? 0f : sinceFired + dt;
 	}
 
 	/** -1..1, how the duel with the target stands this frame (see advantage); above 0 we're ahead. */
@@ -1593,6 +1623,14 @@ public final class ShipAI3D {
 	 * and nothing is inbound, or when it's nearly full and the shield is about to give anyway.
 	 */
 	private void manageFlux(Sim sim, Ship3D s, float dt) {
+		decideFlux(sim, s, dt);
+		if (pendingToggleShield && s.flux != null) s.flux.toggleShield();
+		if (pendingVent && s.flux != null) s.flux.vent();
+	}
+
+	private void decideFlux(Sim sim, Ship3D s, float dt) {
+		pendingToggleShield = false;
+		pendingVent = false;
 		ShieldFlux f = s.flux;
 		float threat = sim.threat(s, threatDir);
 		threatNow = threat;
@@ -1605,10 +1643,10 @@ public final class ShipAI3D {
 			// Nearly full: take the hit on armor rather than overload, while the hull can afford it.
 			float roomFlux = (f.maxFlux - f.flux) / Math.max(1e-3f, f.fluxPerDamage);
 			if (f.level() > 0.9f && threat > roomFlux * 0.5f && s.hull > s.hullMax * 0.5f) want = false;
-			if (want != f.shieldOn) f.toggleShield();
+			if (want != f.shieldOn) pendingToggleShield = true;
 		}
 		if (s.fighter) {
-			if (f.level() > 0.7f && quiet > 0.5f) f.vent();
+			if (f.level() > 0.7f && quiet > 0.5f) pendingVent = true;
 			return;
 		}
 		// Vent whenever it's safe (safeToVent) and worth it: backing off to cool, flux at half or more, or a
@@ -1626,7 +1664,7 @@ public final class ShipAI3D {
 			boolean worth = coolingOff || f.hasShield() && level >= 0.5f || !f.hasShield() && vt > 2f && sinceFired > 1f || level >= 0.3f && idleNow;
 			// Station sections and modules can't step back out of the fight: they vent only when it's needed.
 			if (s.fixedPart()) worth = level >= 0.8f;
-			if (worth && level > 0.05f && !finishing && ventSafe && f.canVent()) f.vent();
+			if (worth && level > 0.05f && !finishing && ventSafe && f.canVent()) pendingVent = true;
 		}
 	}
 
@@ -1695,27 +1733,31 @@ public final class ShipAI3D {
 	 * their reason goes away.
 	 */
 	private void manageSystems(Sim sim, Ship3D s) {
-		useSystem(sim, s, s.system);
+		decideSystems(sim, s);
+		if (pendingActivateSys && s.system != null) s.system.activate(s);
+		if (pendingActivateCloak && s.cloak != null) s.cloak.activate(s);
+	}
+
+	private void decideSystems(Sim sim, Ship3D s) {
+		pendingActivateSys = wantActivateSystem(sim, s, s.system);
+		pendingActivateCloak = false;
 		ShipSystem3D cloak = s.cloak;
 		if (cloak != null && cloak.kind != ShipSystem3D.Kind.PHASE_CLOAK) {
-			useSystem(sim, s, cloak); // a right-click system that isn't a cloak (Invictus: Canister Flak)
+			pendingActivateCloak = wantActivateSystem(sim, s, cloak); // a right-click system that isn't a cloak (Invictus: Canister Flak)
 		} else if (cloak != null) {
 			float threat = threatNow;
 			float level = s.flux != null ? s.flux.level() : 0f;
 			// Phase out of heavy incoming fire; come back to shoot when it's quiet, or before flux runs out.
 			boolean want = cloak.on() ? (threat > 0f || quiet < 0.5f) && level < 0.85f : threat > s.hullMax * 0.02f && level < 0.6f;
-			if (want != cloak.on() && (want ? cloak.ready(s) : true)) cloak.activate(s);
+			if (want != cloak.on() && (want ? cloak.ready(s) : true)) pendingActivateCloak = true;
 		}
 	}
 
-	private void useSystem(Sim sim, Ship3D s, ShipSystem3D sys) {
-		if (sys == null || !sys.supported()) return;
+	private boolean wantActivateSystem(Sim sim, Ship3D s, ShipSystem3D sys) {
+		if (sys == null || !sys.supported()) return false;
 		boolean want = wantSystem(sim, s, sys);
-		if (sys.toggle) {
-			if (want != sys.on() && (want ? sys.ready(s) : true)) sys.activate(s);
-		} else if (want && sys.ready(s)) {
-			sys.activate(s);
-		}
+		if (sys.toggle) return want != sys.on() && (!want || sys.ready(s));
+		return want && sys.ready(s);
 	}
 
 	private boolean wantSystem(Sim sim, Ship3D s, ShipSystem3D sys) {
@@ -1908,6 +1950,25 @@ public final class ShipAI3D {
 
 	private static final java.util.Map<Sim, Groups[]> GROUPS = new java.util.WeakHashMap<>();
 
+	public static void precomputeGroups(Sim sim) {
+		groupsAgainst(sim, 0);
+		groupsAgainst(sim, 1);
+		for (int i = 0; i < sim.ships.size(); i++) {
+			Ship3D sh = sim.ships.get(i);
+			sh.targetedByCount[0] = 0;
+			sh.targetedByCount[1] = 0;
+		}
+		for (int i = 0; i < sim.ships.size(); i++) {
+			Ship3D sh = sim.ships.get(i);
+			if (sh.destroyed || sh.fighter || sh.ai == null) continue;
+			Ship3D tgt = sh.ai.target;
+			if (tgt != null && !tgt.destroyed) {
+				int side = sh.owner == 0 ? 0 : 1;
+				tgt.targetedByCount[side]++;
+			}
+		}
+	}
+
 	private static Groups groupsAgainst(Sim sim, int owner) {
 		Groups[] pair = GROUPS.computeIfAbsent(sim, k -> new Groups[] {new Groups(), new Groups()});
 		Groups g = pair[owner == 0 ? 0 : 1];
@@ -2030,12 +2091,19 @@ public final class ShipAI3D {
 			else if ("cruiser".equals(c)) e += 0.5f;
 			else if ("capital".equals(c) || "station".equals(c)) e += 1f;
 		}
-		if (!"frigate".equals(o.root().sizeClass)) {
-			for (Ship3D f : sim.ships) {
-				if (f != s && f.owner == s.owner && !f.destroyed && !f.fighter && f.ai != null && f.ai.target == o && !"frigate".equals(f.sizeClass)) {
-					e += 1f; // finish what friends are on
-					break;
-				}
+		String cls = o.root().sizeClass;
+		int cap = "capital".equals(cls) || "station".equals(cls) ? 4 : "cruiser".equals(cls) ? 3 : "destroyer".equals(cls) ? 2 : 1;
+		int side = s.owner == 0 ? 0 : 1;
+		int friendsOn = o.targetedByCount[side] - (this.target == o ? 1 : 0);
+		if (friendsOn > 0) {
+			if (friendsOn < cap && !"frigate".equals(cls)) e += 1.0f; // focus fire up to target's class capacity
+			else if (friendsOn >= cap && o != target && lastOrder == null) e -= 0.5f * (friendsOn - cap + 1); // overkill avoidance when free-fighting
+		}
+		// Coordinated cover: prioritize enemies actively chasing a retreating or crippled ally.
+		if (o.ai != null && o.ai.target != null && o.ai.target != s && o.ai.target.owner == s.owner && !o.ai.target.fighter) {
+			Ship3D ally = o.ai.target;
+			if (ally.retreatOrdered || (ally.ai != null && ally.ai.coolingOff && ally.hull < ally.hullMax * 0.5f)) {
+				e += 1.2f;
 			}
 		}
 		if (o.flux != null && o.flux.disabled()) e += 2f;
@@ -2244,16 +2312,43 @@ public final class ShipAI3D {
 		want.set(tangent).addScaled(out, FlightModel.clamp((r - d) / r * 2f, -1.5f, 1.5f)).normalize();
 	}
 
+	private final int[] aiQueryBuf = new int[256];
+
 	/** Bends the desired heading away from any ship we're about to fly into. */
 	private void avoidCollisions(Sim sim, Ship3D s, Vec3 want) {
 		Vec3 push = tB.set(0f, 0f, 0f);
-		for (Ship3D o : sim.ships) {
+		boolean useGrid = sim.shipGrid.count() == sim.ships.size() && sim.ships.size() > 128;
+		float maxVel = s.params != null ? s.params.fwdSpeed : 150f;
+		float decel = s.params != null ? Math.max(20f, s.params.fwdDecel) : 80f;
+		float maxBrakePad = Math.min(100f, (maxVel * maxVel) / (2f * decel) * 0.5f);
+		int count;
+		if (useGrid) {
+			float qR = Math.max(s.radius, sim.maxShipRadius) * 3.2f + 80f + s.vel.length();
+			count = sim.shipGrid.querySphere(s.pos.x, s.pos.y, s.pos.z, qR, aiQueryBuf);
+			if (count >= aiQueryBuf.length) useGrid = false;
+		} else {
+			count = sim.ships.size();
+		}
+		int limit = useGrid ? count : sim.ships.size();
+		for (int i = 0; i < limit; i++) {
+			Ship3D o = sim.ships.get(useGrid ? aiQueryBuf[i] : i);
 			if (o == s || o.destroyed) continue;
 			if (o.fighter && !s.fighter) continue; // ships don't swerve for fighters
 			float dx = s.pos.x - o.pos.x, dy = s.pos.y - o.pos.y, dz = s.pos.z - o.pos.z;
 			float d2 = dx * dx + dy * dy + dz * dz;
 			if (!o.fixedPart()) {
-				float clear = (s.radius + o.radius) * 1.6f;
+				float baseClear = (s.radius + o.radius) * 1.6f;
+				float brakePad = 0f;
+				if (o != target && (o.owner == s.owner || move != Move.PASS)) {
+					float maxClear = baseClear + maxBrakePad;
+					if (d2 >= maxClear * maxClear || d2 < 1e-6f) continue;
+					float dNowTmp = (float) Math.sqrt(d2);
+					float closing = -((s.vel.x - o.vel.x) * dx + (s.vel.y - o.vel.y) * dy + (s.vel.z - o.vel.z) * dz) / dNowTmp;
+					if (closing > 20f) brakePad = Math.min(maxBrakePad, (closing * closing) / (2f * decel) * 0.5f);
+				} else if (d2 >= baseClear * baseClear || d2 < 1e-6f) {
+					continue;
+				}
+				float clear = baseClear + brakePad;
 				if (d2 >= clear * clear || d2 < 1e-6f) continue;
 				float dNow = (float) Math.sqrt(d2);
 				Vec3 away = tC.set(dx, dy, dz);
@@ -2328,6 +2423,39 @@ public final class ShipAI3D {
 	 * barrel is still swinging onto the lead or a friendly is in the way; with opportunism a mount whose
 	 * shot is blocked (friendly in the way, missile not worth it) turns to another enemy it can reach.
 	 */
+	private void decideWeapons(Sim sim, Ship3D s) {
+		float opp = opportunismOf(sim.tuning);
+		fireCos = (float) Math.cos(Math.toRadians(sim.tuning.aiFireConeDeg));
+		fireSin = (float) Math.sin(Math.toRadians(sim.tuning.aiFireConeDeg));
+		Vec3 aim = fAim;
+		Ship3D[] tgt = fTgt;
+		for (int i = 0; i < s.weapons.size(); i++) {
+			WeaponMount m = s.weapons.get(i);
+			boolean engage = sim.autofireAim(s, m, target, null, opp, aim, tgt);
+			int hold = FIRE;
+			if (engage && tgt[0] != null) {
+				fireStats[0]++;
+				hold = holdReason(sim, s, m, aim, tgt[0], opp);
+				if (opp > 0f && (hold == HOLD_FRIENDLY || hold == HOLD_MISSILE)) {
+					Ship3D first = tgt[0];
+					fAimFirst.set(aim);
+					if (sim.autofireAim(s, m, target, first, opp, aim, tgt) && tgt[0] != null) {
+						fireStats[SWITCHED]++;
+						hold = holdReason(sim, s, m, aim, tgt[0], opp);
+					} else { // nobody else in reach: keep tracking the first
+						aim.set(fAimFirst);
+						tgt[0] = first;
+					}
+				}
+				fireStats[hold == FIRE ? 1 : hold]++;
+			}
+			m.aiEngage = engage;
+			m.aiFire = engage && hold == FIRE;
+			if (engage) m.aiAim.set(aim);
+			m.aiTarget = tgt[0];
+		}
+	}
+
 	private void fireWeapons(Sim sim, Ship3D s, float dt) {
 		float opp = opportunismOf(sim.tuning);
 		fireCos = (float) Math.cos(Math.toRadians(sim.tuning.aiFireConeDeg));

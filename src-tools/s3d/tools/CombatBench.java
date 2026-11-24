@@ -121,6 +121,7 @@ public final class CombatBench {
 		aiOpportunism(game, hulls, t);
 		aiTweaks(game, hulls, t);
 		aiLoad(game, t);
+		parallelDeterminism(game, t);
 		System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
 	}
 
@@ -4427,6 +4428,66 @@ public final class CombatBench {
 				run.ships, run.fighters, run.p(0.50), run.p(0.95), run.p(0.99), run.avg(), run.worstNs / 1e6f, run.worstAt, run.slow, run.maxProj, run.dead));
 		check("AI 15v15 state stays finite", first.nan == null && run.nan == null,
 				first.nan != null ? "first battle: " + first.nan : run.nan != null ? run.nan : "positions, velocities, aim, flux, shots and missiles finite in both battles");
+	}
+
+	/** Verifies bit-identical determinism between serial AI and parallel AI across a 15v15 + 40-fighter battle. */
+	static void parallelDeterminism(File game, Tuning t) throws Exception {
+		boolean prev = t.parallelAi;
+		boolean prevForce = s3d.core.ParallelAIExecutor.forceForTest;
+		boolean prevTwo = s3d.core.ParallelAIExecutor.forceTwoPhase;
+		double[] serialSig, parallelSig;
+		try {
+			t.parallelAi = false;
+			s3d.core.ParallelAIExecutor.forceForTest = false;
+			s3d.core.ParallelAIExecutor.forceTwoPhase = true;
+			serialSig = runDetSample(game, t);
+			t.parallelAi = true;
+			s3d.core.ParallelAIExecutor.forceForTest = true;
+			parallelSig = runDetSample(game, t);
+		} finally {
+			t.parallelAi = prev;
+			s3d.core.ParallelAIExecutor.forceForTest = prevForce;
+			s3d.core.ParallelAIExecutor.forceTwoPhase = prevTwo;
+		}
+		boolean match = serialSig.length == parallelSig.length;
+		double maxDiff = 0;
+		for (int i = 0; match && i < serialSig.length; i++) {
+			double d = Math.abs(serialSig[i] - parallelSig[i]);
+			if (d > maxDiff) maxDiff = d;
+			if (Double.compare(serialSig[i], parallelSig[i]) != 0) match = false;
+		}
+		check("parallel AI deterministic", match,
+				String.format("workers=%d, maxDiff=%.6g, posSum=(%.2f vs %.2f), hullSum=(%.2f vs %.2f)",
+						s3d.core.ParallelAIExecutor.workerCount(), maxDiff, serialSig[0], parallelSig[0], serialSig[1], parallelSig[1]));
+	}
+
+	private static double[] runDetSample(File game, Tuning t) throws Exception {
+		Map<String, GameData.Hull> hulls = GameData.hulls(game);
+		s3d.core.Sim sim = new s3d.core.Sim(t);
+		sim.combat.seed(42L);
+		String[] mix = {"wolf", "lasher", "hammerhead", "eagle", "dominator", "conquest", "onslaught", "hound", "enforcer", "sunder", "medusa", "falcon", "lasher", "wolf", "hammerhead"};
+		for (int side = 0; side < 2; side++) {
+			for (int i = 0; i < mix.length; i++) {
+				if (!hulls.containsKey(mix[i])) continue;
+				Ship3D s = armed(game, hulls, t, mix[i], mix[i] + side + "_" + i, side);
+				s.ai = new s3d.core.ShipAI3D(i + side * 31);
+				s.ai.homeDir.set(0f, 0f, side == 0 ? 1f : -1f);
+				s.pos.set(-3000f + 430f * i, (i % 3) * 200f - 200f, side == 0 ? 2800f : -2800f);
+				if (side == 1) s.rot.setAxisAngle(0, 1, 0, (float) Math.PI);
+				sim.addShip(s);
+			}
+		}
+		s3d.core.PilotInput in = screen();
+		for (float time = 0; time < 15f; time += DT) {
+			sim.update(in, DT, DT);
+		}
+		double posSum = 0, hullSum = 0, fluxSum = 0;
+		for (Ship3D s : sim.ships) {
+			posSum += s.pos.x + s.pos.y + s.pos.z;
+			hullSum += s.hull;
+			if (s.flux != null) fluxSum += s.flux.flux;
+		}
+		return new double[] {posSum, hullSum, fluxSum, sim.combat.projectiles.size(), sim.combat.missiles.size()};
 	}
 
 	/** One aiLoad battle's numbers. */
