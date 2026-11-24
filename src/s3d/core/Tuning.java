@@ -424,6 +424,8 @@ public final class Tuning implements Cloneable {
 	 * hopeless chase is given up for a nearer enemy, and one with nothing to shoot at hunts the nearest enemy.
 	 */
 	public float aiAggression = 1f;
+	/** Use bounded worker pool for parallel AI decision phase when ship count >= 12. */
+	public boolean parallelAi = true;
 
 	// ---- keys (LWJGL Keyboard names) ----
 	public final Map<String, String> keys = new LinkedHashMap<>();

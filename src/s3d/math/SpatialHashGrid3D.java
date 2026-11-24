@@ -38,6 +38,10 @@ public final class SpatialHashGrid3D {
 		return count;
 	}
 
+	public int capacity() {
+		return maxEntities;
+	}
+
 	private int hash(int cx, int cy, int cz) {
 		int h = (cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791);
 		int mask = tableSize - 1;
