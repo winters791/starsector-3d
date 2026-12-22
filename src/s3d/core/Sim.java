@@ -11,6 +11,7 @@ import s3d.math.Vec3;
 public final class Sim {
 	public Tuning tuning;
 	public final List<Ship3D> ships = new ArrayList<>();
+	public final List<Ship3D> fixedShips = new ArrayList<>();
 	/** Battle objectives (campaign battles; the host keeps them in step with vanilla). */
 	public final List<Objective3D> objectives = new ArrayList<>();
 	public Ship3D player;
@@ -85,12 +86,16 @@ public final class Sim {
 			shipGrid = new SpatialHashGrid3D(1200f, Math.max(n * 2, 1024));
 		}
 		shipGrid.clear();
+		fixedShips.clear();
 		float maxR = 0f;
 		for (int i = 0; i < n; i++) {
 			Ship3D s = ships.get(i);
+			if (s.fixedPart()) {
+				fixedShips.add(s);
+				continue;
+			}
 			shipGrid.insert(i, s.pos.x, s.pos.y, s.pos.z);
-			float r = s.fixedPart() ? Math.max(s.radius, s.extent()) : s.radius;
-			if (r > maxR) maxR = r;
+			if (s.radius > maxR) maxR = s.radius;
 		}
 		maxShipRadius = maxR;
 	}
@@ -688,17 +693,17 @@ public final class Sim {
 		if (dt <= 0f) return;
 		Vec3 n = colN, contact = colContact, p = colP;
 		int shipCount = ships.size();
-		boolean useGrid = shipCount > 128 && shipGrid.count() == shipCount;
+		boolean useGrid = shipCount > 128 && shipGrid.count() > 0;
 		for (int i = 0; i < shipCount; i++) {
 			Ship3D a = ships.get(i);
 			if (a.fighter || a.phased || a.volume == null) continue;
 			int found = useGrid ? shipGrid.querySphere(a.pos.x, a.pos.y, a.pos.z, a.radius + maxShipRadius + 1f, colQueryBuf) : 0;
 			boolean overflow = !useGrid || found >= colQueryBuf.length;
 			int limit = overflow ? shipCount : found;
-			for (int k = 0; k < limit; k++) {
-				int j = overflow ? k : colQueryBuf[k];
-				if (j <= i) continue;
-				Ship3D b = ships.get(j);
+			for (int k = 0; k < limit + (overflow ? 0 : fixedShips.size()); k++) {
+				if (k < limit && (overflow ? k : colQueryBuf[k]) <= i) continue;
+				Ship3D b = k < limit ? ships.get(overflow ? k : colQueryBuf[k]) : fixedShips.get(k - limit);
+				if (k >= limit && a.fixedPart()) continue;
 				if (b.fighter || b.phased || b.volume == null || a.destroyed && b.destroyed) continue;
 				// Parts of one structure don't collide with each other; a bump moves the whole
 				// structure (a station not at all).

@@ -622,6 +622,7 @@ public final class ShipAI3D {
 		if (!s.retreatOrdered && order != null && order.kind == Order3D.Kind.AVOID) keepOut(s, order, want);
 		avoidCollisions(sim, s, want);
 		steer(s, want);
+		applyArmorRoll(s);
 		pendingThrottle = throttle;
 		decideWeapons(sim, s);
 	}
@@ -2317,7 +2318,7 @@ public final class ShipAI3D {
 	/** Bends the desired heading away from any ship we're about to fly into. */
 	private void avoidCollisions(Sim sim, Ship3D s, Vec3 want) {
 		Vec3 push = tB.set(0f, 0f, 0f);
-		boolean useGrid = sim.shipGrid.count() == sim.ships.size() && sim.ships.size() > 128;
+		boolean useGrid = sim.shipGrid.count() > 0 && sim.ships.size() > 128;
 		float maxVel = s.params != null ? s.params.fwdSpeed : 150f;
 		float decel = s.params != null ? Math.max(20f, s.params.fwdDecel) : 80f;
 		float maxBrakePad = Math.min(100f, (maxVel * maxVel) / (2f * decel) * 0.5f);
@@ -2330,46 +2331,64 @@ public final class ShipAI3D {
 			count = sim.ships.size();
 		}
 		int limit = useGrid ? count : sim.ships.size();
-		for (int i = 0; i < limit; i++) {
-			Ship3D o = sim.ships.get(useGrid ? aiQueryBuf[i] : i);
+		int fixedExtra = useGrid ? sim.fixedShips.size() : 0;
+		for (int i = 0; i < limit + fixedExtra; i++) {
+			Ship3D o = i < limit ? sim.ships.get(useGrid ? aiQueryBuf[i] : i) : sim.fixedShips.get(i - limit);
 			if (o == s || o.destroyed) continue;
 			if (o.fighter && !s.fighter) continue; // ships don't swerve for fighters
 			float dx = s.pos.x - o.pos.x, dy = s.pos.y - o.pos.y, dz = s.pos.z - o.pos.z;
 			float d2 = dx * dx + dy * dy + dz * dz;
 			if (!o.fixedPart()) {
-				float baseClear = (s.radius + o.radius) * 1.6f;
-				float brakePad = 0f;
-				if (o != target && (o.owner == s.owner || move != Move.PASS)) {
-					float maxClear = baseClear + maxBrakePad;
-					if (d2 >= maxClear * maxClear || d2 < 1e-6f) continue;
-					float dNowTmp = (float) Math.sqrt(d2);
-					float closing = -((s.vel.x - o.vel.x) * dx + (s.vel.y - o.vel.y) * dy + (s.vel.z - o.vel.z) * dz) / dNowTmp;
-					if (closing > 20f) brakePad = Math.min(maxBrakePad, (closing * closing) / (2f * decel) * 0.5f);
-				} else if (d2 >= baseClear * baseClear || d2 < 1e-6f) {
-					continue;
-				}
-				float clear = baseClear + brakePad;
-				if (d2 >= clear * clear || d2 < 1e-6f) continue;
+				if (d2 < 1e-6f) continue;
+				if (o == target) continue;
+				if (s.fighter && returning && o == s.carrier) continue;
+				float clear = (s.radius + o.radius) * (s.fighter ? 1.15f : 1.6f);
+				float rvx = s.vel.x - o.vel.x, rvy = s.vel.y - o.vel.y, rvz = s.vel.z - o.vel.z;
+				float rv2 = rvx * rvx + rvy * rvy + rvz * rvz;
+				float dot = dx * rvx + dy * rvy + dz * rvz;
+				float lookT = s.fighter ? 0.5f : 2.8f;
+				float tau = (rv2 > 1f && dot < 0f) ? Math.min(lookT, -dot / rv2) : 0f;
+				float px = dx + rvx * tau, py = dy + rvy * tau, pz = dz + rvz * tau;
+				float pd2 = px * px + py * py + pz * pz;
+				if (pd2 >= clear * clear && d2 >= clear * clear) continue;
+				float pd = (float) Math.sqrt(Math.max(1e-4f, pd2));
+				Vec3 away = tC.set(px / pd, py / pd, pz / pd);
 				float dNow = (float) Math.sqrt(d2);
-				Vec3 away = tC.set(dx, dy, dz);
-				float k = (clear - dNow) / clear;
-				push.addScaled(away.scale(1f / dNow), k * 2.5f);
+				if (tau > 0.05f && rv2 > 1f) {
+					float crossSign = (o.owner == s.owner ? (s.id.compareTo(o.id) < 0 ? 1f : -1f) : ((dx * rvz - dz * rvx) >= 0f ? 1f : -1f));
+					float invRv = 1f / (float) Math.sqrt(rv2 + 1f);
+					away.x += crossSign * (-rvz * invRv) * 0.55f;
+					away.z += crossSign * (rvx * invRv) * 0.55f;
+					away.normalize();
+				}
+				float k = Math.min(1.5f, (clear - Math.min(pd, dNow)) / clear * 2.0f);
+				push.addScaled(away, k * (s.fighter ? 1.5f : (dNow < clear ? 2.05f : 1.5f)));
 				Vec3 local = s.rot.inverseRotate(away, tD);
-				c.strafeX = FlightModel.clamp(c.strafeX + Math.signum(local.x) * k * 2f, -1f, 1f);
-				c.strafeY = FlightModel.clamp(c.strafeY + Math.signum(local.y) * k * 2f, -1f, 1f);
+				c.strafeX = FlightModel.clamp(c.strafeX + local.x * k * 1.8f, -1f, 1f);
+				c.strafeY = FlightModel.clamp(c.strafeY + local.y * k * 1.8f, -1f, 1f);
 			} else {
+				float pad = s.radius * 1.8f + 120f;
+				float lookT = (o == target || o.owner != s.owner) ? 1.0f : 4.0f;
 				float dNow = (float) Math.sqrt(d2), d = dNow;
-				if (dNow - o.extent() > s.radius * 1.6f + 80f + s.vel.length()) continue;
+				if (dNow - o.extent() > pad + s.vel.length() * lookT) continue;
 				Vec3 away = tC.set(dx, dy, dz);
-				float clear = (d > 1e-3f ? structureReach(o, tE.set(away).scale(1f / d), s.radius / d) : o.radius) + s.radius * 1.6f + 80f;
-				float ax = away.x + s.vel.x, ay = away.y + s.vel.y, az = away.z + s.vel.z;
+				float clear = (d > 1e-3f ? structureReach(o, tE.set(away).scale(1f / d), s.radius / d) : o.radius) + pad;
+				float ax = away.x + s.vel.x * lookT, ay = away.y + s.vel.y * lookT, az = away.z + s.vel.z * lookT;
 				d = Math.min(d, (float) Math.sqrt(ax * ax + ay * ay + az * az));
 				if (d >= clear || dNow < 1e-3f) continue;
-				float k = Math.min(2f, (clear - d) / (s.radius * 1.6f + 80f));
-				push.addScaled(away.scale(1f / dNow), k * 2.5f);
+				float k = Math.min(2.5f, (clear - d) / pad * 2.5f);
+				away.scale(1f / dNow);
+				if (lookT > 1.5f) {
+					float flankX = -away.z, flankZ = away.x;
+					if (flankX * (s.pos.x >= o.pos.x ? 1f : -1f) < 0f) { flankX = -flankX; flankZ = -flankZ; }
+					away.x = away.x * 0.4f + flankX * 0.9f;
+					away.z = away.z * 0.4f + flankZ * 0.9f;
+					away.normalize();
+				}
+				push.addScaled(away, k * 4.0f);
 				Vec3 local = s.rot.inverseRotate(away, tD);
-				c.strafeX = FlightModel.clamp(c.strafeX + Math.signum(local.x) * k * 2f, -1f, 1f);
-				c.strafeY = FlightModel.clamp(c.strafeY + Math.signum(local.y) * k * 2f, -1f, 1f);
+				c.strafeX = FlightModel.clamp(c.strafeX + local.x * k * 2f, -1f, 1f);
+				c.strafeY = FlightModel.clamp(c.strafeY + local.y * k * 2f, -1f, 1f);
 			}
 		}
 		if (push.lengthSq() > 0f) want.add(push).normalize();
@@ -2393,7 +2412,10 @@ public final class ShipAI3D {
 		return r;
 	}
 
-	/** Virtual stick toward a world direction: rate commands that brake before overshooting. */
+	/**
+	 * Virtual stick toward a world direction: rate commands that brake before overshooting, plus
+	 * 6-DOF bank-and-pull rolling when turning significantly off-boresight on nose-mounted hulls.
+	 */
 	private void steer(Ship3D s, Vec3 dirWorld) {
 		Vec3 d = s.rot.inverseRotate(dirWorld, tB);
 		float yawErr = (float) Math.atan2(d.x, -d.z); // >0: target to starboard
@@ -2403,6 +2425,46 @@ public final class ShipAI3D {
 		c.stickY = rateCommand(pitchErr, p.pitchRate, p.pitchAccel) / Math.max(1e-3f, p.pitchRate);
 		c.stickX = FlightModel.clamp(c.stickX, -1f, 1f);
 		c.stickY = FlightModel.clamp(c.stickY, -1f, 1f);
+		float lat = (float) Math.hypot(d.x, d.y);
+		if (!s.fixedPart() && !s.fighter && axis == Axis.NOSE && lat > 0.35f && Math.abs(d.x) > 0.12f) {
+			float rollErr = d.y >= 0f ? -(float) Math.atan2(d.x, d.y) : (float) Math.atan2(d.x, -d.y);
+			if (Math.abs(rollErr) > 0.08f && p.rollRate > 1e-3f) {
+				c.roll = FlightModel.clamp(rateCommand(rollErr, p.rollRate, p.rollAccel) / p.rollRate, -1f, 1f);
+				c.autoLevel = false;
+			}
+		}
+	}
+
+	/**
+	 * Directional armor cycling (peeling): when shields are down (or near overload) under active fire,
+	 * roll a nose-mounted warship around its firing axis to expose intact dorsal/ventral/flank armor.
+	 */
+	private void applyArmorRoll(Ship3D s) {
+		if (s.fixedPart() || s.fighter || axis != Axis.NOSE || s.armor == null || s.armor.rating <= 0f) return;
+		if (threatNow <= 0f || threatDir.lengthSq() < 0.25f || Math.abs(c.roll) >= 0.05f) return;
+		if (s.flux != null && s.flux.shieldUp() && s.flux.level() <= 0.85f) return;
+		Vec3 lt = s.rot.inverseRotate(threatDir, tD);
+		if (lt.lengthSq() < 1e-6f) return;
+		lt.normalize();
+		float curFrac = armorAtLocal(s.armor, lt.x, lt.y, lt.z);
+		if (curFrac >= 0.65f) return;
+		float plus90 = armorAtLocal(s.armor, lt.y, -lt.x, lt.z);  // c.roll > 0 (+90 deg)
+		float minus90 = armorAtLocal(s.armor, -lt.y, lt.x, lt.z); // c.roll < 0 (-90 deg)
+		float flip180 = armorAtLocal(s.armor, -lt.x, -lt.y, lt.z);
+		float best = curFrac;
+		float cmd = 0f;
+		if (plus90 > best + 0.15f) { best = plus90; cmd = 0.85f; }
+		if (minus90 > best + 0.15f) { best = minus90; cmd = -0.85f; }
+		if (flip180 > best + 0.20f) { cmd = 0.85f; }
+		if (cmd != 0f) {
+			c.roll = cmd;
+			c.autoLevel = false;
+		}
+	}
+
+	private static float armorAtLocal(ArmorShell armor, float x, float y, float z) {
+		int surface = y > 0.5f ? 0 : (y < -0.5f ? 2 : 1);
+		return armor.armorAt(ArmorShell.sector(x, z, surface)) / armor.rating;
 	}
 
 	private static float rateCommand(float err, float maxRate, float accel) {

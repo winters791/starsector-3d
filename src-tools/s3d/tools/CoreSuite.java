@@ -22,6 +22,10 @@ public final class CoreSuite {
 		testArmorAndShield();
 		testParallelAiDeterminism();
 		testOverkillAvoidance();
+		testStationGridIsolation();
+		testRvoCrossingWaves();
+		testBankAndPullSteering();
+		testDirectionalArmorCycling();
 		System.out.println(failures == 0 ? "CORE SUITE PASS" : failures + " FAILURE(S)");
 		if (failures > 0) System.exit(1);
 	}
@@ -225,5 +229,165 @@ public final class CoreSuite {
 		shooter.ai.decide(sim, shooter, 1f / 60f);
 		check("AI: overkill avoidance splits fire", shooter.ai.target == enemy1,
 				"picked=" + (shooter.ai.target != null ? shooter.ai.target.id : "null") + " (expected e1)");
+	}
+
+	private static void testStationGridIsolation() {
+		Tuning t = new Tuning();
+		t.parallelAi = false;
+		t.collisions = false;
+		Sim sim = new Sim(t);
+		Ship3D station = new Ship3D("st0");
+		station.owner = 0; station.sizeClass = "station"; station.anchored = true;
+		station.baseRadius = 2000f; station.hull = station.hullMax = 1e6f;
+		sim.addShip(station);
+		for (int i = 0; i < 140; i++) {
+			Ship3D s = new Ship3D("m_" + i);
+			s.owner = 0; s.sizeClass = "destroyer"; s.baseRadius = 50f; s.hull = s.hullMax = 1000f;
+			s.pos.set((i % 12) * 300f, 0f, (i / 12) * 300f);
+			sim.addShip(s);
+		}
+		sim.rebuildShipGrid();
+		check("spatial: station isolated from grid",
+				sim.fixedShips.size() == 1 && sim.shipGrid.count() == 140 && sim.maxShipRadius > 40f && sim.maxShipRadius <= 60f,
+				String.format("fixed=%d gridCount=%d maxR=%.1f", sim.fixedShips.size(), sim.shipGrid.count(), sim.maxShipRadius));
+	}
+
+	private static void testRvoCrossingWaves() {
+		Tuning t = new Tuning();
+		t.collisions = true;
+		t.parallelAi = false;
+		Sim sim = new Sim(t);
+		HullVolume hull = boxHull(50f, 22f, 55f, 5f);
+		FlightParams fp = new FlightParams(200f, 260f, 180f, 110f, 150f).derive(t);
+		java.util.List<Ship3D> ships = new java.util.ArrayList<>();
+		java.util.List<Vec3> goals = new java.util.ArrayList<>();
+		int idx = 0;
+		for (int wave = 0; wave < 2; wave++) {
+			float zStart = wave == 0 ? 750f : -750f;
+			float zGoal = -zStart;
+			for (int row = -1; row <= 1; row++) {
+				for (int col = -1; col <= 1; col++) {
+					Ship3D s = new Ship3D("w_" + idx);
+					s.owner = 0; s.sizeClass = (idx % 2 == 0) ? "destroyer" : "frigate";
+					s.baseRadius = (idx % 2 == 0) ? 55f : 48f;
+					s.mass = 300f; s.hull = s.hullMax = 2000f;
+					s.armor = new ArmorShell(300f);
+					s.volume = hull; s.params = fp;
+					s.pos.set(col * 115f, row * 100f, zStart);
+					Vec3 dir = new Vec3(0f, 0f, wave == 0 ? -1f : 1f);
+					s.rot.setLookRotation(dir, new Vec3(0f, 1f, 0f));
+					s.vel.set(dir).scale(160f);
+					Order3D ord = new Order3D(Order3D.Kind.HOLD);
+					ord.point.set(col * 115f, row * 100f, zGoal);
+					ord.radius = 10f;
+					s.order = ord;
+					s.ai = new ShipAI3D(7 + wave);
+					sim.addShip(s);
+					ships.add(s);
+					goals.add(new Vec3(col * 115f, row * 100f, zGoal));
+					idx++;
+				}
+			}
+		}
+		PilotInput in = new PilotInput();
+		in.screenW = 1280; in.screenH = 720;
+		float minRatio = Float.MAX_VALUE;
+		for (int f = 0; f < 1200; f++) {
+			sim.update(in, 1f / 60f, 1f / 60f);
+			for (int i = 0; i < ships.size(); i++) {
+				for (int j = i + 1; j < ships.size(); j++) {
+					Ship3D a = ships.get(i), b = ships.get(j);
+					float r = a.pos.distance(b.pos) / (a.radius + b.radius);
+					if (r < minRatio) minRatio = r;
+				}
+			}
+		}
+		float dmg = 0f;
+		int reached = 0;
+		for (int i = 0; i < ships.size(); i++) {
+			Ship3D s = ships.get(i);
+			dmg += (s.hullMax - s.hull) + s.armor.rating * (1f - s.armor.averageFraction());
+			if (s.pos.distance(goals.get(i)) < 350f) reached++;
+		}
+		check("AI: RVO crossing waves zero damage",
+				dmg == 0f && minRatio > 0.75f && reached == ships.size(),
+				String.format("dmg=%.1f minRatio=%.2f reached=%d/%d", dmg, minRatio, reached, ships.size()));
+	}
+
+	private static void testBankAndPullSteering() {
+		Tuning t = new Tuning();
+		t.parallelAi = false;
+		Sim sim = new Sim(t);
+		Ship3D s = new Ship3D("banker");
+		s.owner = 0; s.sizeClass = "frigate"; s.hull = s.hullMax = 1500f; s.baseRadius = 40f;
+		s.params = new FlightParams(150f, 180f, 120f, 90f, 150f).derive(t);
+		s.pos.set(0f, 0f, 0f);
+		Order3D ord = new Order3D(Order3D.Kind.HOLD);
+		ord.point.set(800f, 600f, -400f); // starboard & above -> bank right (negative angVel.z)
+		ord.radius = 50f;
+		s.order = ord;
+		s.ai = new ShipAI3D(1);
+		sim.addShip(s);
+		PilotInput in = new PilotInput();
+		in.screenW = 1280; in.screenH = 720;
+		for (int f = 0; f < 10; f++) sim.update(in, 1f / 60f, 1f / 60f);
+		check("AI: 6-DOF bank-and-pull rolls right",
+				s.angVel.z < -0.05f,
+				String.format("angVel.z=%.3f rad/s", s.angVel.z));
+	}
+
+	private static void testDirectionalArmorCycling() {
+		Tuning t = new Tuning();
+		t.parallelAi = false;
+		Sim sim = new Sim(t);
+		Ship3D s = new Ship3D("peeler");
+		s.owner = 0; s.sizeClass = "cruiser"; s.hull = s.hullMax = 5000f; s.baseRadius = 80f;
+		s.params = new FlightParams(80f, 90f, 80f, 30f, 60f).derive(t);
+		s.armor = new ArmorShell(1000f);
+		// Strip dorsal (top, surface=0) armor completely while keeping sides & ventral intact
+		for (int a = 0; a < ArmorShell.AZ; a++) s.armor.frac[a] = 0.0f;
+		s.pos.set(0f, 0f, 0f);
+		Order3D hold = new Order3D(Order3D.Kind.HOLD);
+		hold.point.set(0f, 0f, -1500f);
+		hold.radius = 50f;
+		s.order = hold;
+		s.ai = new ShipAI3D(2);
+		sim.addShip(s);
+		// Incoming enemy projectile directly above heading straight down into stripped dorsal armor
+		Ship3D foe = new Ship3D("foe");
+		foe.owner = 1; foe.sizeClass = "frigate"; foe.hull = foe.hullMax = 1000f; foe.baseRadius = 40f;
+		foe.pos.set(0f, 600f, 0f);
+		sim.addShip(foe);
+		WeaponSpec3D ws = new WeaponSpec3D();
+		ws.id = "k"; ws.kind = WeaponSpec3D.Kind.PROJECTILE; ws.damage = 200f; ws.shieldMult = 1f;
+		Projectile p = new Projectile();
+		p.source = foe; p.spec = ws;
+		p.pos.set(0f, 250f, 0f); p.prev.set(0f, 260f, 0f); p.origin.set(0f, 600f, 0f);
+		p.vel.set(0f, -500f, 0f); p.dir.set(0f, -1f, 0f); p.maxRange = 1200f;
+		sim.combat.projectiles.add(p);
+		PilotInput in = new PilotInput();
+		in.screenW = 1280; in.screenH = 720;
+		for (int f = 0; f < 6; f++) sim.update(in, 1f / 60f, 1f / 60f);
+		check("AI: directional armor cycling rolls",
+				Math.abs(s.angVel.z) > 0.02f,
+				String.format("angVel.z=%.3f rad/s", s.angVel.z));
+	}
+
+	private static HullVolume boxHull(float hx, float hy, float hz, float cell) {
+		int nx = Math.max(3, (int) Math.ceil(2f * hx / cell) + 3);
+		int nz = Math.max(3, (int) Math.ceil(2f * hz / cell) + 3);
+		float ox = -(nx - 1) * 0.5f * cell, oz = -(nz - 1) * 0.5f * cell;
+		float[] sdf = new float[nx * nz], top = new float[nx * nz], bot = new float[nx * nz];
+		for (int iz = 0; iz < nz; iz++) {
+			float z = oz + iz * cell;
+			for (int ix = 0; ix < nx; ix++) {
+				float x = ox + ix * cell;
+				int i = iz * nx + ix;
+				sdf[i] = Math.min(hx - Math.abs(x), hz - Math.abs(z));
+				top[i] = hy;
+				bot[i] = -hy;
+			}
+		}
+		return new HullVolume(ox, oz, cell, nx, nz, sdf, top, bot);
 	}
 }
