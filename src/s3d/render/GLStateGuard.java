@@ -1,8 +1,5 @@
 package s3d.render;
 
-import java.nio.FloatBuffer;
-
-import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.EXTFramebufferObject;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
@@ -12,17 +9,13 @@ import org.lwjgl.opengl.GL20;
 /**
  * Saves the game's GL state before we draw and puts it back afterwards. The game renders
  * with fixed-function 2D state and doesn't expect anyone to touch programs, buffers or FBOs.
- * Matrices are saved by value (not glPushMatrix) so we can't overflow the game's matrix stacks.
+ * Matrices are saved with glPushMatrix/glPopMatrix (zero glGetFloat pipeline stalls).
+ * The six glGetInteger binding queries are intentionally retained so GraphicsLib and other
+ * rendering mods keep their bound program/FBO/VBO/texture unit intact.
  */
 public final class GLStateGuard implements AutoCloseable {
 
-	private static final FloatBuffer projM = BufferUtils.createFloatBuffer(16);
-	private static final FloatBuffer modelM = BufferUtils.createFloatBuffer(16);
-	private static final FloatBuffer texM = BufferUtils.createFloatBuffer(16);
-
 	private int program, fbo, arrayBuf, elemBuf, activeTex, matrixMode;
-	/** False when the GL can't read matrices back; then they were saved with one glPushMatrix per stack. */
-	private boolean matricesByValue;
 
 	/**
 	 * glGetInteger that answers {@code fallback} when it can't be read. Some mods put a command-recording
@@ -53,7 +46,6 @@ public final class GLStateGuard implements AutoCloseable {
 		GL11.glPushMatrix();
 		GL11.glMatrixMode(GL11.GL_MODELVIEW);
 		GL11.glPushMatrix();
-		g.matricesByValue = false;
 
 		GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
 		GL11.glPushClientAttrib(GL11.GL_ALL_CLIENT_ATTRIB_BITS);

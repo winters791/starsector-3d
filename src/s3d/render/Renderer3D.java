@@ -78,6 +78,8 @@ public final class Renderer3D {
 	private final HudRenderer.Holo[] holoReqs = new HudRenderer.Holo[2];
 	private static final float[] DEFAULT_PHASE_COLOR = {1f, 0.69f, 1f};
 	private final float[] shieldInnerBuf = new float[3], shieldRingBuf = new float[3];
+	private int shieldVbo, shieldIbo;
+	private java.nio.FloatBuffer shieldBuf;
 
 	// Stats for the perf HUD
 	public int lastTriangles, lastShips;
@@ -1074,7 +1076,8 @@ public final class Renderer3D {
 				shieldShader.set("u_hit" + i, hd.x, hd.y, hd.z, k);
 			}
 			float half = sf.halfAngle();
-			GL11.glBegin(GL11.GL_QUADS);
+			ensureShieldBuffers();
+			shieldBuf.clear();
 			for (int i = 0; i < SHIELD_RINGS; i++) {
 				float t0 = half * i / SHIELD_RINGS, t1 = half * (i + 1) / SHIELD_RINGS;
 				for (int j = 0; j < SHIELD_SEGS; j++) {
@@ -1085,7 +1088,24 @@ public final class Renderer3D {
 					shieldVertex(c, r, f, u, v, t1, p0, (i + 1) / (float) SHIELD_RINGS, d);
 				}
 			}
-			GL11.glEnd();
+			shieldBuf.flip();
+			int stride = 8 * 4;
+			org.lwjgl.opengl.GL15.glBindBuffer(org.lwjgl.opengl.GL15.GL_ARRAY_BUFFER, shieldVbo);
+			org.lwjgl.opengl.GL15.glBufferData(org.lwjgl.opengl.GL15.GL_ARRAY_BUFFER, (long) SHIELD_RINGS * SHIELD_SEGS * 4 * stride, org.lwjgl.opengl.GL15.GL_STREAM_DRAW);
+			org.lwjgl.opengl.GL15.glBufferSubData(org.lwjgl.opengl.GL15.GL_ARRAY_BUFFER, 0L, shieldBuf);
+			GL11.glEnableClientState(GL11.GL_VERTEX_ARRAY);
+			GL11.glEnableClientState(GL11.GL_NORMAL_ARRAY);
+			GL11.glEnableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
+			GL11.glVertexPointer(3, GL11.GL_FLOAT, stride, 0L);
+			GL11.glNormalPointer(GL11.GL_FLOAT, stride, 3L * 4L);
+			GL11.glTexCoordPointer(2, GL11.GL_FLOAT, stride, 6L * 4L);
+			org.lwjgl.opengl.GL15.glBindBuffer(org.lwjgl.opengl.GL15.GL_ELEMENT_ARRAY_BUFFER, shieldIbo);
+			GL11.glDrawElements(GL11.GL_TRIANGLES, SHIELD_RINGS * SHIELD_SEGS * 6, GL11.GL_UNSIGNED_INT, 0L);
+			org.lwjgl.opengl.GL15.glBindBuffer(org.lwjgl.opengl.GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
+			GL11.glDisableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
+			GL11.glDisableClientState(GL11.GL_NORMAL_ARRAY);
+			GL11.glDisableClientState(GL11.GL_VERTEX_ARRAY);
+			org.lwjgl.opengl.GL15.glBindBuffer(org.lwjgl.opengl.GL15.GL_ARRAY_BUFFER, 0);
 		}
 	}
 
@@ -1094,13 +1114,31 @@ public final class Renderer3D {
 		return out;
 	}
 
-	private static void shieldVertex(Vec3 c, float r, Vec3 f, Vec3 u, Vec3 v, float theta, float phi, float edge, Vec3 d) {
+	private void ensureShieldBuffers() {
+		if (shieldVbo != 0) return;
+		int quads = SHIELD_RINGS * SHIELD_SEGS;
+		shieldBuf = org.lwjgl.BufferUtils.createFloatBuffer(quads * 4 * 8);
+		java.nio.IntBuffer ib = org.lwjgl.BufferUtils.createIntBuffer(quads * 6);
+		for (int q = 0; q < quads; q++) {
+			int base = q * 4;
+			ib.put(base).put(base + 1).put(base + 2);
+			ib.put(base).put(base + 2).put(base + 3);
+		}
+		ib.flip();
+		shieldVbo = org.lwjgl.opengl.GL15.glGenBuffers();
+		shieldIbo = org.lwjgl.opengl.GL15.glGenBuffers();
+		org.lwjgl.opengl.GL15.glBindBuffer(org.lwjgl.opengl.GL15.GL_ELEMENT_ARRAY_BUFFER, shieldIbo);
+		org.lwjgl.opengl.GL15.glBufferData(org.lwjgl.opengl.GL15.GL_ELEMENT_ARRAY_BUFFER, ib, org.lwjgl.opengl.GL15.GL_STATIC_DRAW);
+		org.lwjgl.opengl.GL15.glBindBuffer(org.lwjgl.opengl.GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
+	}
+
+	private void shieldVertex(Vec3 c, float r, Vec3 f, Vec3 u, Vec3 v, float theta, float phi, float edge, Vec3 d) {
 		float st = (float) Math.sin(theta), ct = (float) Math.cos(theta);
 		float cp = (float) Math.cos(phi), sp = (float) Math.sin(phi);
 		d.set(f.x * ct + (u.x * cp + v.x * sp) * st, f.y * ct + (u.y * cp + v.y * sp) * st, f.z * ct + (u.z * cp + v.z * sp) * st);
-		GL11.glNormal3f(d.x, d.y, d.z);
-		GL11.glTexCoord2f(edge, 0f);
-		GL11.glVertex3f(c.x + d.x * r, c.y + d.y * r, c.z + d.z * r);
+		shieldBuf.put(c.x + d.x * r).put(c.y + d.y * r).put(c.z + d.z * r);
+		shieldBuf.put(d.x).put(d.y).put(d.z);
+		shieldBuf.put(edge).put(0f);
 	}
 
 	private void drawBeams(Sim sim) {
