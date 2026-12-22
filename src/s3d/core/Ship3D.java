@@ -82,6 +82,8 @@ public final class Ship3D {
 	public ScriptedMover mover;
 	/** AI pilot; null for the player's ship and for sandbox targets. */
 	public ShipAI3D ai;
+	/** Precomputed per-frame count of friendly warships (owner 0 / 1) targeting this ship. */
+	public final int[] targetedByCount = new int[2];
 
 	// ---- fighters ----
 	/** A fighter from a carrier's wing (small, flown by the fighter behaviour of ShipAI3D). */

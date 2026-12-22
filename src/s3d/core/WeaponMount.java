@@ -51,6 +51,11 @@ public final class WeaponMount {
 	public Object hostRef;
 	public Object gunModelSource, gunModel;
 
+	// Parallel AI decision scratch (written in Phase 1 by owning ship's worker, read in Phase 2 serially)
+	public boolean aiEngage, aiFire;
+	public final Vec3 aiAim = new Vec3();
+	public Ship3D aiTarget;
+
 	public WeaponMount(String slotId, WeaponSpec3D spec, Vec3 localPos, Vec3 restDir, float arcDeg, boolean hardpoint) {
 		this.slotId = slotId;
 		this.spec = spec;

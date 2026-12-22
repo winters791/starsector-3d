@@ -1,8 +1,5 @@
 package s3d.render;
 
-import java.nio.FloatBuffer;
-
-import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.EXTFramebufferObject;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
@@ -12,17 +9,13 @@ import org.lwjgl.opengl.GL20;
 /**
  * Saves the game's GL state before we draw and puts it back afterwards. The game renders
  * with fixed-function 2D state and doesn't expect anyone to touch programs, buffers or FBOs.
- * Matrices are saved by value (not glPushMatrix) so we can't overflow the game's matrix stacks.
+ * Matrices are saved with glPushMatrix/glPopMatrix (zero glGetFloat pipeline stalls).
+ * The six glGetInteger binding queries are intentionally retained so GraphicsLib and other
+ * rendering mods keep their bound program/FBO/VBO/texture unit intact.
  */
 public final class GLStateGuard implements AutoCloseable {
 
-	private static final FloatBuffer projM = BufferUtils.createFloatBuffer(16);
-	private static final FloatBuffer modelM = BufferUtils.createFloatBuffer(16);
-	private static final FloatBuffer texM = BufferUtils.createFloatBuffer(16);
-
 	private int program, fbo, arrayBuf, elemBuf, activeTex, matrixMode;
-	/** False when the GL can't read matrices back; then they were saved with one glPushMatrix per stack. */
-	private boolean matricesByValue;
 
 	/**
 	 * glGetInteger that answers {@code fallback} when it can't be read. Some mods put a command-recording
@@ -45,21 +38,14 @@ public final class GLStateGuard implements AutoCloseable {
 		g.activeTex = getInt(GL13.GL_ACTIVE_TEXTURE, GL13.GL_TEXTURE0);
 		g.matrixMode = getInt(GL11.GL_MATRIX_MODE, GL11.GL_MODELVIEW);
 
-		try {
-			GL11.glGetFloat(GL11.GL_PROJECTION_MATRIX, projM);
-			GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, modelM);
-			GL11.glGetFloat(GL11.GL_TEXTURE_MATRIX, texM);
-			g.matricesByValue = true;
-		} catch (RuntimeException e) {
-			// One level per stack is always available (GL guarantees depth >= 2 for projection/texture).
-			GL13.glActiveTexture(GL13.GL_TEXTURE0);
-			GL11.glMatrixMode(GL11.GL_TEXTURE);
-			GL11.glPushMatrix();
-			GL11.glMatrixMode(GL11.GL_PROJECTION);
-			GL11.glPushMatrix();
-			GL11.glMatrixMode(GL11.GL_MODELVIEW);
-			GL11.glPushMatrix();
-		}
+		// Hardware matrix stack preservation: 0 driver CPU-GPU pipeline stalls (avoids glGetFloat stalls).
+		GL13.glActiveTexture(GL13.GL_TEXTURE0);
+		GL11.glMatrixMode(GL11.GL_TEXTURE);
+		GL11.glPushMatrix();
+		GL11.glMatrixMode(GL11.GL_PROJECTION);
+		GL11.glPushMatrix();
+		GL11.glMatrixMode(GL11.GL_MODELVIEW);
+		GL11.glPushMatrix();
 
 		GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
 		GL11.glPushClientAttrib(GL11.GL_ALL_CLIENT_ATTRIB_BITS);
@@ -98,14 +84,11 @@ public final class GLStateGuard implements AutoCloseable {
 
 		GL13.glActiveTexture(GL13.GL_TEXTURE0);
 		GL11.glMatrixMode(GL11.GL_TEXTURE);
-		if (matricesByValue) GL11.glLoadMatrix(texM);
-		else GL11.glPopMatrix();
+		GL11.glPopMatrix();
 		GL11.glMatrixMode(GL11.GL_PROJECTION);
-		if (matricesByValue) GL11.glLoadMatrix(projM);
-		else GL11.glPopMatrix();
+		GL11.glPopMatrix();
 		GL11.glMatrixMode(GL11.GL_MODELVIEW);
-		if (matricesByValue) GL11.glLoadMatrix(modelM);
-		else GL11.glPopMatrix();
+		GL11.glPopMatrix();
 		GL11.glMatrixMode(matrixMode);
 		GL13.glActiveTexture(activeTex);
 	}

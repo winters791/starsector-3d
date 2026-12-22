@@ -41,12 +41,12 @@ public class HiddenCameraPlugin extends BaseEveryFrameCombatPlugin {
 	private static final Logger log = Global.getLogger(HiddenCameraPlugin.class);
 
 	private CombatEngineAPI engine;
-	private boolean alphaZeroed, failed, logged, shipInfoHidden, shipInfoFailed;
+	private boolean alphaZeroed, failed, logged, shipInfoHidden, shipInfoFailed, scissored;
 
 	@Override
 	public void init(CombatEngineAPI engine) {
 		this.engine = engine;
-		alphaZeroed = failed = logged = shipInfoHidden = shipInfoFailed = false;
+		alphaZeroed = failed = logged = shipInfoHidden = shipInfoFailed = scissored = false;
 	}
 
 	@Override
@@ -62,7 +62,29 @@ public class HiddenCameraPlugin extends BaseEveryFrameCombatPlugin {
 	}
 
 	@Override
+	public void renderInWorldCoords(ViewportAPI viewport) {
+		if (engine == null || failed) return;
+		try {
+			ViewportAPI vp = engine.getViewport();
+			if (parkedBy3D(vp)) {
+				org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_SCISSOR_TEST);
+				org.lwjgl.opengl.GL11.glScissor(0, 0, 1, 1);
+				scissored = true;
+			} else if (scissored) {
+				org.lwjgl.opengl.GL11.glDisable(org.lwjgl.opengl.GL11.GL_SCISSOR_TEST);
+				scissored = false;
+			}
+		} catch (Throwable t) {
+			fail(t);
+		}
+	}
+
+	@Override
 	public void renderInUICoords(ViewportAPI viewport) {
+		if (scissored) {
+			org.lwjgl.opengl.GL11.glDisable(org.lwjgl.opengl.GL11.GL_SCISSOR_TEST);
+			scissored = false;
+		}
 		if (engine == null || failed) return;
 		try {
 			ViewportAPI vp = engine.getViewport();
@@ -77,7 +99,7 @@ public class HiddenCameraPlugin extends BaseEveryFrameCombatPlugin {
 			alphaZeroed = true;
 			if (!logged) {
 				logged = true;
-				log.info("S3D: hidden 2D camera framed over every ship so vanilla draws no off-screen markers");
+				log.info("S3D: hidden 2D camera framed over every ship so vanilla draws no off-screen markers; 2D rasterization scissored");
 			}
 		} catch (Throwable t) {
 			fail(t);
@@ -112,6 +134,10 @@ public class HiddenCameraPlugin extends BaseEveryFrameCombatPlugin {
 	}
 
 	private void restoreAlpha() {
+		if (scissored) {
+			try { org.lwjgl.opengl.GL11.glDisable(org.lwjgl.opengl.GL11.GL_SCISSOR_TEST); } catch (Throwable ignored) {}
+			scissored = false;
+		}
 		engine.getViewport().setAlphaMult(1f);
 		alphaZeroed = false;
 		showShipInfo();

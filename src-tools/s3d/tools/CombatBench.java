@@ -40,17 +40,20 @@ public final class CombatBench {
 		if ("weaponScripts2".equals(only)) {
 			weaponScripts2(game, hulls, t);
 			System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+			if (failures > 0) System.exit(1);
 			return;
 		}
 		if ("systemsBatch2".equals(only)) {
 			systemsBatch2(game, hulls, t);
 			System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+			if (failures > 0) System.exit(1);
 			return;
 		}
 		if ("weaponScripts".equals(only) || "aiLoad".equals(only)) {
 			if ("weaponScripts".equals(only)) weaponScripts(game, hulls, t);
 			else aiLoad(game, t);
 			System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+			if (failures > 0) System.exit(1);
 			return;
 		}
 		if (System.getenv("S3D_AB") != null) {
@@ -62,12 +65,14 @@ public final class CombatBench {
 			aiCaution(game, hulls, t);
 			aiOpportunism(game, hulls, t);
 			System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+			if (failures > 0) System.exit(1);
 			return;
 		}
 		if (only != null && !only.isEmpty()) {
 			// Any other single check group by its method name (game, hulls, tuning), e.g. S3D_ONLY=stationAssault.
 			CombatBench.class.getDeclaredMethod(only, File.class, Map.class, Tuning.class).invoke(null, game, hulls, t);
 			System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+			if (failures > 0) System.exit(1);
 			return;
 		}
 		if (System.getenv("S3D_SKIRMISH_SWEEP") != null) {
@@ -121,7 +126,9 @@ public final class CombatBench {
 		aiOpportunism(game, hulls, t);
 		aiTweaks(game, hulls, t);
 		aiLoad(game, t);
+		parallelDeterminism(game, t);
 		System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+		if (failures > 0) System.exit(1);
 	}
 
 	/**
@@ -3882,6 +3889,10 @@ public final class CombatBench {
 	}
 
 	/** Two AI fleets start 5000 apart and fight: both sides must engage, kill, and stay in the fight area. */
+	static void aiSkirmish(File game, Map<String, GameData.Hull> hulls, Tuning t) throws Exception {
+		aiSkirmish(game, hulls, t, 0, true);
+	}
+
 	static void aiSkirmish(File game, Map<String, GameData.Hull> hulls, Tuning t, int seedOff, boolean report) throws Exception {
 		s3d.core.Sim sim = new s3d.core.Sim(t);
 		String[] mix = {"wolf", "lasher", "hammerhead", "eagle"};
@@ -4412,15 +4423,77 @@ public final class CombatBench {
 	static void aiLoad(File game, Tuning t) throws Exception {
 		LoadRun first = aiLoadBattle(game, t, 1000);
 		LoadRun run = aiLoadBattle(game, t, 0);
-		System.out.printf("   first battle in this JVM (JIT warm-up, not judged): avg %.2f ms, worst %.2f ms, %s%n", first.avg(), first.worstNs / 1e6f, first.summary());
+		first.sort();
+		run.sort();
+		System.out.printf("   first battle in this JVM (JIT warm-up, not judged): p50 %.2f ms, p95 %.2f ms, p99 %.2f ms (avg %.2f ms, worst %.2f ms), %s%n", first.p(0.50), first.p(0.95), first.p(0.99), first.avg(), first.worstNs / 1e6f, first.summary());
 		if (first.worstFrame != null) System.out.println("     worst:" + first.worstFrame);
-		System.out.printf("   judged battle: %s; GC in %d of %d frames, %.0f KB allocated per frame%n", run.summary(), run.gcFrames, run.frames, run.allocBytes / 1024f / run.frames);
+		System.out.printf("   judged battle: p50 %.2f ms, p95 %.2f ms, p99 %.2f ms (avg %.2f ms, worst %.2f ms); %s; GC in %d of %d frames, %.0f KB allocated per frame%n", run.p(0.50), run.p(0.95), run.p(0.99), run.avg(), run.worstNs / 1e6f, run.summary(), run.gcFrames, run.frames, run.allocBytes / 1024f / run.frames);
 		for (String f : run.slowFrames) System.out.println(f);
 		System.out.printf("   manoeuvres: %d gun runs, %d flanking moves%n", run.runs, run.flanks);
-		check("AI 15v15 + 40 fighters sim cost", run.avg() < 4f && run.slow <= 3, String.format("%d ships + %d fighters, avg %.2f ms, worst %.2f ms (at %.0f s), %d frames over 8 ms, up to %d shots in flight, %d destroyed in 90 s",
-				run.ships, run.fighters, run.avg(), run.worstNs / 1e6f, run.worstAt, run.slow, run.maxProj, run.dead));
+		check("AI 15v15 + 40 fighters sim cost", run.avg() < 4f && run.slow <= 3, String.format("%d ships + %d fighters, p50 %.2f ms, p95 %.2f ms, p99 %.2f ms (avg %.2f ms, worst %.2f ms at %.0f s), %d frames over 8 ms, up to %d shots in flight, %d destroyed in 90 s",
+				run.ships, run.fighters, run.p(0.50), run.p(0.95), run.p(0.99), run.avg(), run.worstNs / 1e6f, run.worstAt, run.slow, run.maxProj, run.dead));
 		check("AI 15v15 state stays finite", first.nan == null && run.nan == null,
 				first.nan != null ? "first battle: " + first.nan : run.nan != null ? run.nan : "positions, velocities, aim, flux, shots and missiles finite in both battles");
+	}
+
+	/** Verifies bit-identical determinism between serial AI and parallel AI across a 15v15 + 40-fighter battle. */
+	static void parallelDeterminism(File game, Tuning t) throws Exception {
+		boolean prev = t.parallelAi;
+		boolean prevForce = s3d.core.ParallelAIExecutor.forceForTest;
+		boolean prevTwo = s3d.core.ParallelAIExecutor.forceTwoPhase;
+		double[] serialSig, parallelSig;
+		try {
+			t.parallelAi = false;
+			s3d.core.ParallelAIExecutor.forceForTest = false;
+			s3d.core.ParallelAIExecutor.forceTwoPhase = true;
+			serialSig = runDetSample(game, t);
+			t.parallelAi = true;
+			s3d.core.ParallelAIExecutor.forceForTest = true;
+			parallelSig = runDetSample(game, t);
+		} finally {
+			t.parallelAi = prev;
+			s3d.core.ParallelAIExecutor.forceForTest = prevForce;
+			s3d.core.ParallelAIExecutor.forceTwoPhase = prevTwo;
+		}
+		boolean match = serialSig.length == parallelSig.length;
+		double maxDiff = 0;
+		for (int i = 0; match && i < serialSig.length; i++) {
+			double d = Math.abs(serialSig[i] - parallelSig[i]);
+			if (d > maxDiff) maxDiff = d;
+			if (Double.compare(serialSig[i], parallelSig[i]) != 0) match = false;
+		}
+		check("parallel AI deterministic", match,
+				String.format("workers=%d, maxDiff=%.6g, posSum=(%.2f vs %.2f), hullSum=(%.2f vs %.2f)",
+						s3d.core.ParallelAIExecutor.workerCount(), maxDiff, serialSig[0], parallelSig[0], serialSig[1], parallelSig[1]));
+	}
+
+	private static double[] runDetSample(File game, Tuning t) throws Exception {
+		Map<String, GameData.Hull> hulls = GameData.hulls(game);
+		s3d.core.Sim sim = new s3d.core.Sim(t);
+		sim.combat.seed(42L);
+		String[] mix = {"wolf", "lasher", "hammerhead", "eagle", "dominator", "conquest", "onslaught", "hound", "enforcer", "sunder", "medusa", "falcon", "lasher", "wolf", "hammerhead"};
+		for (int side = 0; side < 2; side++) {
+			for (int i = 0; i < mix.length; i++) {
+				if (!hulls.containsKey(mix[i])) continue;
+				Ship3D s = armed(game, hulls, t, mix[i], mix[i] + side + "_" + i, side);
+				s.ai = new s3d.core.ShipAI3D(i + side * 31);
+				s.ai.homeDir.set(0f, 0f, side == 0 ? 1f : -1f);
+				s.pos.set(-3000f + 430f * i, (i % 3) * 200f - 200f, side == 0 ? 2800f : -2800f);
+				if (side == 1) s.rot.setAxisAngle(0, 1, 0, (float) Math.PI);
+				sim.addShip(s);
+			}
+		}
+		s3d.core.PilotInput in = screen();
+		for (float time = 0; time < 15f; time += DT) {
+			sim.update(in, DT, DT);
+		}
+		double posSum = 0, hullSum = 0, fluxSum = 0;
+		for (Ship3D s : sim.ships) {
+			posSum += s.pos.x + s.pos.y + s.pos.z;
+			hullSum += s.hull;
+			if (s.flux != null) fluxSum += s.flux.flux;
+		}
+		return new double[] {posSum, hullSum, fluxSum, sim.combat.projectiles.size(), sim.combat.missiles.size()};
 	}
 
 	/** One aiLoad battle's numbers. */
@@ -4430,9 +4503,20 @@ public final class CombatBench {
 		float worstAt;
 		String nan, worstFrame;
 		final java.util.List<String> slowFrames = new java.util.ArrayList<>();
+		final java.util.List<Long> latencies = new java.util.ArrayList<>();
 
 		float avg() {
 			return totalNs / 1e6f / frames;
+		}
+
+		float p(double q) {
+			if (latencies.isEmpty()) return 0f;
+			int idx = (int) Math.min(latencies.size() - 1, Math.max(0, Math.round(latencies.size() * q)));
+			return latencies.get(idx) / 1e6f;
+		}
+
+		void sort() {
+			java.util.Collections.sort(latencies);
 		}
 
 		String summary() {
@@ -4507,6 +4591,7 @@ public final class CombatBench {
 			if (time <= 5f) continue;
 			r.frames++;
 			r.totalNs += ns;
+			r.latencies.add(ns);
 			r.allocBytes += alloc;
 			if (gcCount > 0) r.gcFrames++;
 			boolean slow = ns > 8_000_000L;
@@ -4617,7 +4702,7 @@ public final class CombatBench {
 			{
 				s3d.core.Sim sim = new s3d.core.Sim(t);
 				Ship3D hh = armed(game, hulls, t, "hammerhead", "hammerhead", 0);
-				hh.ai = new s3d.core.ShipAI3D(5);
+				hh.ai = new s3d.core.ShipAI3D(1);
 				hh.ai.caution = cau;
 				hh.ai.opportunism = 0f;
 				hh.pos.set(0f, 0f, 1800f);

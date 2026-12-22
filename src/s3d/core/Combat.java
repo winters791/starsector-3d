@@ -64,6 +64,9 @@ public final class Combat {
 	public float clock;
 	private final Random rnd = new Random();
 	private final Vec3 tA = new Vec3(), tB = new Vec3(), tC = new Vec3();
+	private final Vec3 msAim = new Vec3(), msDesired = new Vec3(), msZero = new Vec3(), msHit = new Vec3(), msLocal = new Vec3();
+	private final Vec3 msSHit = new Vec3(), msSDir = new Vec3();
+	private final float[] msST = new float[1];
 
 	/** Fixes the random rolls (arcs, MIRV split ranges, ion pierce...) so a benchmark battle repeats. */
 	public void seed(long seed) {
@@ -708,9 +711,9 @@ public final class Combat {
 	/** Guidance, thrust, flight time, point-defence kills and impacts. */
 	public void stepMissiles(List<Ship3D> ships, float dt) {
 		if (dt <= 0f) return;
-		Vec3 aim = new Vec3(), desired = new Vec3(), zero = new Vec3(), hit = new Vec3(), local = new Vec3();
-		Vec3 sHit = new Vec3(), sDir = new Vec3();
-		float[] sT = new float[1];
+		Vec3 aim = msAim, desired = msDesired, zero = msZero, hit = msHit, local = msLocal;
+		Vec3 sHit = msSHit, sDir = msSDir;
+		float[] sT = msST;
 		for (Iterator<Missile3D> it = missiles.iterator(); it.hasNext(); ) {
 			Missile3D ms = it.next();
 			WeaponSpec3D w = ms.spec;
@@ -796,8 +799,12 @@ public final class Combat {
 
 			Ship3D best = null;
 			float bestT = 2f;
+			float maxStep = ms.vel.length() * dt + 15f;
 			for (Ship3D s : ships) {
 				if (sameStructure(s, ms.source) || s == ms.rider || s.destroyed || s.phased || s.volume == null || s.fighter && w.passFighters) continue;
+				float rMax = s.radius * 1.15f + maxStep;
+				float dx = s.pos.x - ms.pos.x, dy = s.pos.y - ms.pos.y, dz = s.pos.z - ms.pos.z;
+				if (dx * dx + dy * dy + dz * dz > rMax * rMax) continue;
 				float tt = segmentHit(s, ms.prev, ms.pos, hit, local);
 				if (tt >= 0f && tt < bestT) {
 					bestT = tt;
@@ -1973,8 +1980,13 @@ public final class Combat {
 		Ship3D best = null;
 		float bestT = maxT;
 		Vec3 h = segHit, d = segDir;
+		float segDx = b.x - a.x, segDy = b.y - a.y, segDz = b.z - a.z;
+		float segLen = (float) Math.sqrt(segDx * segDx + segDy * segDy + segDz * segDz);
 		for (Ship3D s : ships) {
 			if (sameStructure(s, skip) || s.destroyed || s.phased || s.flux == null || !s.flux.shieldUp()) continue;
+			float maxR = s.flux.radius * s.scale + segLen;
+			float dx = s.pos.x - a.x, dy = s.pos.y - a.y, dz = s.pos.z - a.z;
+			if (dx * dx + dy * dy + dz * dz > maxR * maxR) continue;
 			float t = s.flux.segmentHit(s, a, b, h, d);
 			if (t >= 0f && t < bestT) {
 				bestT = t;
@@ -2097,10 +2109,13 @@ public final class Combat {
 
 	// ---- projectiles -----------------------------------------------------------------------
 
+	private final Vec3 projHit = new Vec3(), projLocalOut = new Vec3(), projSHit = new Vec3(), projSDir = new Vec3();
+	private final float[] projST = new float[1];
+
 	public void stepProjectiles(List<Ship3D> ships, float dt) {
 		if (dt <= 0f) return;
-		Vec3 hit = new Vec3(), localOut = new Vec3(), sHit = new Vec3(), sDir = new Vec3();
-		float[] sT = new float[1];
+		Vec3 hit = projHit, localOut = projLocalOut, sHit = projSHit, sDir = projSDir;
+		float[] sT = projST;
 		for (Iterator<Projectile> it = projectiles.iterator(); it.hasNext(); ) {
 			Projectile p = it.next();
 			p.prev.set(p.pos);

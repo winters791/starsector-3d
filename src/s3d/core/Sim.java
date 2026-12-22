@@ -4,12 +4,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 import s3d.math.Quat;
+import s3d.math.SpatialHashGrid3D;
 import s3d.math.Vec3;
 
 /** The 3D battle state and its per-frame update. Knows nothing about Starsector. */
 public final class Sim {
 	public Tuning tuning;
 	public final List<Ship3D> ships = new ArrayList<>();
+	public final List<Ship3D> fixedShips = new ArrayList<>();
 	/** Battle objectives (campaign battles; the host keeps them in step with vanilla). */
 	public final List<Objective3D> objectives = new ArrayList<>();
 	public Ship3D player;
@@ -61,6 +63,41 @@ public final class Sim {
 	public float fightAltitude() {
 		int n = fleetCounts[0] + fleetCounts[1];
 		return n > 0 ? (fleetCentres[0].y * fleetCounts[0] + fleetCentres[1].y * fleetCounts[1]) / n : 0f;
+	}
+
+	private final SimScratch mainScratch = new SimScratch();
+	private boolean useThreadLocalScratch;
+	private SimScratch scratch() {
+		return useThreadLocalScratch ? SimScratch.LOCAL.get() : mainScratch;
+	}
+
+	/** Spatial hash grid of all ships by index in `ships`, rebuilt before AI and collisions when > 128 ships. */
+	public SpatialHashGrid3D shipGrid = new SpatialHashGrid3D(1200f, 1024);
+	public float maxShipRadius;
+	private int[] colQueryBuf = new int[256];
+
+	public void rebuildShipGrid() {
+		int n = ships.size();
+		if (n <= 128) {
+			if (shipGrid.count() > 0) shipGrid.clear();
+			return;
+		}
+		if (n > shipGrid.capacity()) {
+			shipGrid = new SpatialHashGrid3D(1200f, Math.max(n * 2, 1024));
+		}
+		shipGrid.clear();
+		fixedShips.clear();
+		float maxR = 0f;
+		for (int i = 0; i < n; i++) {
+			Ship3D s = ships.get(i);
+			if (s.fixedPart()) {
+				fixedShips.add(s);
+				continue;
+			}
+			shipGrid.insert(i, s.pos.x, s.pos.y, s.pos.z);
+			if (s.radius > maxR) maxR = s.radius;
+		}
+		maxShipRadius = maxR;
 	}
 
 	private void updateFleetCentres() {
@@ -348,6 +385,7 @@ public final class Sim {
 
 		long lap = profile != null ? System.nanoTime() : 0L;
 		updateFleetCentres();
+		rebuildShipGrid();
 		for (Ship3D s : ships) if (!s.destroyed) s.stepRepairs(simDt);
 		lap = lap(0, lap);
 		stepSystems(in, simDt);
@@ -365,6 +403,10 @@ public final class Sim {
 			profile.worstShip = null;
 		}
 		if (player != null && !player.destroyed && !autopilot()) FlightModel.step(player, controls, tuning, simDt * player.timeMult);
+		ShipAI3D.precomputeGroups(this);
+		useThreadLocalScratch = ParallelAIExecutor.shouldRunParallel(this);
+		ParallelAIExecutor.decideAll(this, simDt);
+		useThreadLocalScratch = false;
 		for (Ship3D s : ships) {
 			if (s == player && !s.destroyed && !autopilot()) continue;
 			if (s.destroyed) {
@@ -375,7 +417,11 @@ public final class Sim {
 				// A drone riding its Termination Sequence missile: the missile moves it.
 			} else if (s.ai != null) {
 				long t0 = profile != null ? System.nanoTime() : 0L;
-				s.ai.step(this, s, simDt * s.timeMult); // temporal shell / phase: the ship's own time runs faster
+				if (ParallelAIExecutor.canParallelDecide(this, s)) {
+					s.ai.commit(this, s, simDt * s.timeMult);
+				} else {
+					s.ai.step(this, s, simDt * s.timeMult); // temporal shell / phase: the ship's own time runs faster
+				}
 				if (profile != null && System.nanoTime() - t0 > profile.worstShipNs) {
 					profile.worstShipNs = System.nanoTime() - t0;
 					profile.worstShip = s;
@@ -388,7 +434,10 @@ public final class Sim {
 		stepShuttle(simDt);
 		time += simDt;
 		lap = lap(3, lap);
-		if (tuning.collisions) resolveCollisions(simDt);
+		if (tuning.collisions) {
+			rebuildShipGrid();
+			resolveCollisions(simDt);
+		}
 		for (Ship3D s : ships) s.trackAcceleration(simDt);
 		lap = lap(4, lap);
 
@@ -533,7 +582,8 @@ public final class Sim {
 		dirOut.set(0f, 0f, 0f);
 		float total = 0f;
 		float reach = Math.max(s.radius, s.flux != null ? s.flux.radius * s.scale : 0f) * 1.2f;
-		Vec3 rel = new Vec3(), rv = new Vec3();
+		SimScratch sc = scratch();
+		Vec3 rel = sc.threatRel, rv = sc.threatRv;
 		for (Projectile p : combat.projectiles) {
 			if (p.source == null || p.source.owner == s.owner) continue;
 			total += incoming(s, p.pos, p.vel, p.spec.damage * p.spec.shieldMult, 1.2f, reach, rel, rv, dirOut);
@@ -637,33 +687,43 @@ public final class Sim {
 	 * apart (lighter one moves more), bounce off each other by mass, and take damage from the closing
 	 * speed. Fighters don't collide with ships (as in vanilla); phased ships pass through.
 	 */
+	private final Vec3 colN = new Vec3(), colContact = new Vec3(), colP = new Vec3(), colRelV = new Vec3();
+
 	private void resolveCollisions(float dt) {
 		if (dt <= 0f) return;
-		Vec3 n = new Vec3(), contact = new Vec3(), p = new Vec3();
-		for (int i = 0; i < ships.size(); i++) {
+		Vec3 n = colN, contact = colContact, p = colP;
+		int shipCount = ships.size();
+		boolean useGrid = shipCount > 128 && shipGrid.count() > 0;
+		for (int i = 0; i < shipCount; i++) {
 			Ship3D a = ships.get(i);
 			if (a.fighter || a.phased || a.volume == null) continue;
-			for (int j = i + 1; j < ships.size(); j++) {
-				Ship3D b = ships.get(j);
+			int found = useGrid ? shipGrid.querySphere(a.pos.x, a.pos.y, a.pos.z, a.radius + maxShipRadius + 1f, colQueryBuf) : 0;
+			boolean overflow = !useGrid || found >= colQueryBuf.length;
+			int limit = overflow ? shipCount : found;
+			for (int k = 0; k < limit + (overflow ? 0 : fixedShips.size()); k++) {
+				if (k < limit && (overflow ? k : colQueryBuf[k]) <= i) continue;
+				Ship3D b = k < limit ? ships.get(overflow ? k : colQueryBuf[k]) : fixedShips.get(k - limit);
+				if (k >= limit && a.fixedPart()) continue;
 				if (b.fighter || b.phased || b.volume == null || a.destroyed && b.destroyed) continue;
 				// Parts of one structure don't collide with each other; a bump moves the whole
 				// structure (a station not at all).
 				Ship3D ra = a.root(), rb = b.root();
 				if (ra == rb || ra.anchored && rb.anchored) continue;
-				float d = a.pos.distance(b.pos);
-				if (d > a.radius + b.radius) continue;
+				float dx = b.pos.x - a.pos.x, dy = b.pos.y - a.pos.y, dz = b.pos.z - a.pos.z;
+				float rSum = a.radius + b.radius;
+				if (dx * dx + dy * dy + dz * dz > rSum * rSum) continue;
 				contact.set(0f, 0f, 0f);
-				int hits = penetration(a, b, contact, p) + penetration(b, a, contact, p);
+				int hits = penetration(a, b, contact, p, colRelV) + penetration(b, a, contact, p, colRelV);
 				if (hits == 0) continue;
 				contact.scale(1f / hits);
-				n.set(b.pos).sub(a.pos);
+				n.set(dx, dy, dz);
 				if (n.lengthSq() < 1e-6f) n.set(0f, 1f, 0f);
 				n.normalize();
 				float ia = inverseMass(ra), ib = inverseMass(rb), sum = ia + ib;
 				float push = Math.min(12f, 1.5f + hits * 0.4f);
 				ra.pos.addScaled(n, -push * ia / sum);
 				rb.pos.addScaled(n, push * ib / sum);
-				float vn = new Vec3(b.vel).sub(a.vel).dot(n); // < 0: closing
+				float vn = colRelV.set(b.vel).sub(a.vel).dot(n); // < 0: closing
 				if (vn >= 0f) continue;
 				float jImp = -(1f + tuning.collisionRestitution) * vn / sum;
 				ra.vel.addScaled(n, -jImp * ia);
@@ -690,18 +750,20 @@ public final class Sim {
 	}
 
 	/** How many of `a`'s sample points are inside `b`'s hull; adds their world positions to sum. */
-	private static int penetration(Ship3D a, Ship3D b, Vec3 sum, Vec3 tmp) {
+	private static int penetration(Ship3D a, Ship3D b, Vec3 sum, Vec3 tmp, Vec3 worldScratch) {
 		float[] pts = a.volume.collisionSamples();
 		int hits = 0;
 		float inv = 1f / Math.max(1e-3f, b.scale);
+		float maxR2 = (b.radius * 1.2f) * (b.radius * 1.2f);
 		for (int k = 0; k < pts.length; k += 3) {
 			a.rot.rotate(pts[k] * a.scale, pts[k + 1] * a.scale, pts[k + 2] * a.scale, tmp).add(a.pos);
-			if (tmp.distance(b.pos) > b.radius * 1.2f) continue;
-			Vec3 world = new Vec3(tmp);
+			float dx = tmp.x - b.pos.x, dy = tmp.y - b.pos.y, dz = tmp.z - b.pos.z;
+			if (dx * dx + dy * dy + dz * dz > maxR2) continue;
+			worldScratch.set(tmp);
 			tmp.sub(b.pos);
 			b.rot.inverseRotate(tmp, tmp).scale(inv);
 			if (b.volume.contains(tmp.x, tmp.y, tmp.z)) {
-				sum.add(world);
+				sum.add(worldScratch);
 				hits++;
 			}
 		}
@@ -875,15 +937,16 @@ public final class Sim {
 		if (m.spec.flareLauncher) return combat.exotic.flareWanted(self, m, aimOut); // decoys: only while missiles are inbound
 		float speed = shotSpeed(m.spec);
 		if (speed <= 0f) return false;
-		Vec3 mw = m.worldPos(self, aimMount);
-		Vec3 lead = aimLead;
+		SimScratch sc = scratch();
+		Vec3 mw = m.worldPos(self, sc.aimMount);
+		Vec3 lead = sc.aimLead;
 		if (m.spec.pd) {
 			float best = Float.MAX_VALUE;
 			Missile3D bestMs = null;
 			for (Missile3D ms : combat.missiles) {
 				if (ms.owner == self.owner || ms.flamedOut()) continue;
 				if (!Combat.intercept(mw, self.vel, ms.pos, ms.vel, speed, lead)) continue;
-				if (!Combat.canReach(self, m, mw, lead, 0f, 0f, tuning, aimTmp)) continue;
+				if (!Combat.canReach(self, m, mw, lead, 0f, 0f, tuning, sc.aimTmp)) continue;
 				float d = ms.pos.distance(mw);
 				if (d < best) {
 					best = d;
@@ -908,9 +971,9 @@ public final class Sim {
 				if (s.unarmedPart() && s != preferred) continue; // a station's spurs and armour, unless locked
 				if (pass == 0 && !self.fighter && s.fighter != anti) continue;
 				if (!Combat.interceptCurved(mw, self.vel, s.pos, s.vel, s.accel, speed, lead)) continue;
-				if (!Combat.canReach(self, m, mw, lead, nearSide(s, mw), arcPad(s), tuning, aimTmp)) continue;
+				if (!Combat.canReach(self, m, mw, lead, nearSide(s, mw), arcPad(s), tuning, sc.aimTmp)) continue;
 				float d = s == preferred ? -1f : s.pos.distance(mw);
-				if (opportunism > 0f && d > 0f && !s.fighter) d *= 1f - (1f - shotValue(s, mw)) * Math.min(1f, opportunism);
+				if (opportunism > 0f && d > 0f && !s.fighter) d *= 1f - (1f - shotValue(s, mw, sc.shieldTmp)) * Math.min(1f, opportunism);
 				if (d < bestDist) {
 					bestDist = d;
 					targetOut[0] = s;
@@ -935,11 +998,11 @@ public final class Sim {
 	}
 
 	/** How much nearer than it is an enemy counts when picking among shots (lower = better shot). */
-	private float shotValue(Ship3D s, Vec3 from) {
+	private float shotValue(Ship3D s, Vec3 from, Vec3 tmp) {
 		ShieldFlux f = s.flux;
 		if (f != null && f.disabled()) return 0.35f; // can't shoot back or block
 		float v = 1f;
-		if (!shieldCovers(s, from, shieldTmp)) v *= 0.75f;
+		if (!shieldCovers(s, from, tmp)) v *= 0.75f;
 		if (s.hull < s.hullMax * 0.35f) v *= 0.75f;
 		return v;
 	}

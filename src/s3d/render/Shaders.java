@@ -386,12 +386,37 @@ final class Shaders {
 
 	static final String SKY_FS = """
 			#version 120
+			uniform sampler2D u_skyTex;
 			uniform vec3 u_sunDir;
 			uniform vec3 u_sunColor;
+			varying vec3 v_ray;
+			void main() {
+				vec3 d = normalize(v_ray);
+				float u = atan(d.z, d.x) * 0.15915494 + 0.5;
+				float v = asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5;
+				vec3 col = texture2D(u_skyTex, vec2(u, v)).rgb;
+				float s = max(dot(d, u_sunDir), 0.0);
+				float disc = smoothstep(0.99955, 0.99972, s);
+				col += u_sunColor * (disc * 5.0 + pow(s, 140.0) * 0.45 + pow(s, 12.0) * 0.06);
+				gl_FragColor = vec4(col, 1.0);
+			}
+			""";
+
+	static final String SKY_BAKE_VS = """
+			#version 120
+			varying vec2 v_uv;
+			void main() {
+				v_uv = gl_Vertex.xy * 0.5 + 0.5;
+				gl_Position = vec4(gl_Vertex.xy, 0.0, 1.0);
+			}
+			""";
+
+	static final String SKY_BAKE_FS = """
+			#version 120
 			uniform vec3 u_nebA;
 			uniform vec3 u_nebB;
 			uniform float u_nebStrength;
-			varying vec3 v_ray;
+			varying vec2 v_uv;
 			float hash(vec3 p) {
 				p = fract(p * 0.3183099 + vec3(0.11, 0.17, 0.13));
 				p *= 17.0;
@@ -417,7 +442,10 @@ final class Shaders {
 				return s;
 			}
 			void main() {
-				vec3 d = normalize(v_ray);
+				float az = (v_uv.x - 0.5) * 6.28318530718;
+				float el = (v_uv.y - 0.5) * 3.14159265359;
+				float ce = cos(el);
+				vec3 d = vec3(ce * cos(az), sin(el), ce * sin(az));
 				float n = fbm(d * 2.3 + vec3(3.0, 1.0, 7.0));
 				float m = fbm(d * 4.1 + vec3(-2.0, 5.0, 1.0));
 				float band = exp(-pow(d.y * 2.2 - 0.3 * n, 2.0));
@@ -425,9 +453,6 @@ final class Shaders {
 				vec3 col = mix(u_nebA, u_nebB, smoothstep(0.3, 0.7, m)) * dens * 0.55 * u_nebStrength;
 				col += vec3(0.05, 0.05, 0.08) * band * (0.5 + n) * u_nebStrength;
 				col += vec3(0.006, 0.007, 0.012);
-				float s = max(dot(d, u_sunDir), 0.0);
-				float disc = smoothstep(0.99955, 0.99972, s);
-				col += u_sunColor * (disc * 5.0 + pow(s, 140.0) * 0.45 + pow(s, 12.0) * 0.06);
 				gl_FragColor = vec4(col, 1.0);
 			}
 			""";
