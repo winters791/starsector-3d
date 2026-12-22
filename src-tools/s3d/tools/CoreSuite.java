@@ -26,6 +26,10 @@ public final class CoreSuite {
 		testRvoCrossingWaves();
 		testBankAndPullSteering();
 		testDirectionalArmorCycling();
+		testDynamicWeaponReprofiling();
+		testFighterCarrierReturnException();
+		testMirroredMultiSeedDeterminism();
+		testHardwareProfileAdaptive();
 		System.out.println(failures == 0 ? "CORE SUITE PASS" : failures + " FAILURE(S)");
 		if (failures > 0) System.exit(1);
 	}
@@ -113,7 +117,7 @@ public final class CoreSuite {
 				String.format("posSum=(%.2f vs %.2f) hullSum=(%.2f vs %.2f)", a[0], b[0], a[1], b[1]));
 	}
 
-	private static double[] runSyntheticBattle(Tuning t, boolean parallel) {
+	private static double[] runSyntheticBattle(Tuning t, boolean parallel, long seed) {
 		boolean prevP = t.parallelAi;
 		boolean prevF = ParallelAIExecutor.forceForTest;
 		boolean prevTwo = ParallelAIExecutor.forceTwoPhase;
@@ -122,7 +126,7 @@ public final class CoreSuite {
 			ParallelAIExecutor.forceForTest = parallel;
 			ParallelAIExecutor.forceTwoPhase = true;
 			Sim sim = new Sim(t);
-			sim.combat.seed(12345L);
+			sim.combat.seed(seed);
 			WeaponSpec3D gun = new WeaponSpec3D();
 			gun.id = "test_gun";
 			gun.name = "Test Gun";
@@ -389,5 +393,102 @@ public final class CoreSuite {
 			}
 		}
 		return new HullVolume(ox, oz, cell, nx, nz, sdf, top, bot);
+	}
+
+	private static void testDynamicWeaponReprofiling() {
+		Tuning t = new Tuning();
+		Sim sim = new Sim(t);
+		WeaponSpec3D heavy = new WeaponSpec3D();
+		heavy.id = "heavy"; heavy.kind = WeaponSpec3D.Kind.PROJECTILE; heavy.type = "KINETIC";
+		heavy.damage = 200f; heavy.range = 900f; heavy.projectileSpeed = 900f; heavy.cooldown = 1f; heavy.supported = true;
+		WeaponSpec3D med = new WeaponSpec3D();
+		med.id = "med"; med.kind = WeaponSpec3D.Kind.PROJECTILE; med.type = "KINETIC";
+		med.damage = 100f; med.range = 800f; med.projectileSpeed = 900f; med.cooldown = 1f; med.supported = true;
+
+		Ship3D c = new Ship3D("asym");
+		c.owner = 0; c.sizeClass = "cruiser"; c.baseRadius = 80f; c.hull = c.hullMax = 5000f;
+		c.params = new FlightParams(70f, 80f, 70f, 25f, 50f).derive(t);
+		WeaponMount port = new WeaponMount("P1", heavy, new Vec3(-30f, 0f, 0f), new Vec3(-1f, 0f, 0f), 60f, false);
+		WeaponMount stbd = new WeaponMount("S1", med, new Vec3(30f, 0f, 0f), new Vec3(1f, 0f, 0f), 60f, false);
+		c.weapons.add(port);
+		c.weapons.add(stbd);
+		c.ai = new ShipAI3D(11);
+		sim.addShip(c);
+
+		c.ai.decide(sim, c, 1f / 60f);
+		ShipAI3D.Axis a0 = c.ai.axis;
+		port.disabledFor = 10f;
+		c.ai.decide(sim, c, 1f / 60f);
+		ShipAI3D.Axis a1 = c.ai.axis;
+		port.disabledFor = 0f;
+		c.ai.decide(sim, c, 1f / 60f);
+		ShipAI3D.Axis a2 = c.ai.axis;
+
+		check("AI: dynamic mount re-profiling",
+				a0 == ShipAI3D.Axis.PORT && a1 == ShipAI3D.Axis.STARBOARD && a2 == ShipAI3D.Axis.PORT,
+				"axes=" + a0 + "->" + a1 + "->" + a2);
+	}
+
+	private static void testFighterCarrierReturnException() {
+		Tuning t = new Tuning();
+		t.parallelAi = false;
+		Sim sim = new Sim(t);
+		Ship3D carrier = new Ship3D("cv");
+		carrier.owner = 0; carrier.sizeClass = "cruiser"; carrier.baseRadius = 90f; carrier.hull = carrier.hullMax = 8000f;
+		carrier.params = new FlightParams(50f, 60f, 50f, 15f, 30f).derive(t);
+		carrier.pos.set(0f, 0f, 0f);
+		sim.addShip(carrier);
+
+		Ship3D ftr = new Ship3D("bomber");
+		ftr.owner = 0; ftr.fighter = true; ftr.wingRole = "BOMBER"; ftr.carrier = carrier;
+		ftr.sizeClass = "fighter"; ftr.baseRadius = 15f; ftr.hullMax = 500f; ftr.hull = 100f; // <40% -> returns
+		ftr.params = new FlightParams(250f, 350f, 250f, 180f, 360f).derive(t);
+		ftr.pos.set(0f, 0f, -400f);
+		ftr.ai = new ShipAI3D(3);
+		sim.addShip(ftr);
+
+		PilotInput in = new PilotInput();
+		in.screenW = 1280; in.screenH = 720;
+		for (int f = 0; f < 900 && !ftr.landed; f++) sim.update(in, 1f / 60f, 1f / 60f);
+		check("AI: returning fighter lands on carrier", ftr.landed,
+				String.format("landed=%s dist=%.1f", ftr.landed, ftr.pos.distance(carrier.pos)));
+	}
+
+	private static void testMirroredMultiSeedDeterminism() {
+		Tuning t = new Tuning();
+		long[] seeds = {12345L, 999L, 20261222L};
+		boolean allEq = true;
+		StringBuilder sb = new StringBuilder();
+		for (long seed : seeds) {
+			double[] a = runSyntheticBattle(t, false, seed);
+			double[] b = runSyntheticBattle(t, true, seed);
+			for (int i = 0; i < a.length; i++) {
+				if (Double.compare(a[i], b[i]) != 0) allEq = false;
+			}
+			if (sb.length() > 0) sb.append(" ");
+			sb.append(seed).append(":").append(String.format("%.2f=%.2f", a[0], b[0]));
+		}
+		check("core: 3-seed parallel determinism", allEq, sb.toString());
+	}
+
+	private static double[] runSyntheticBattle(Tuning t, boolean parallel) {
+		return runSyntheticBattle(t, parallel, 12345L);
+	}
+
+	private static void testHardwareProfileAdaptive() {
+		String prevR = HardwareProfile.gpuRenderer();
+		boolean prevC = HardwareProfile.glComputeSupported();
+		try {
+			HardwareProfile.setGpuInfo("Intel(R) UHD Graphics", "Intel", false);
+			boolean lowOk = HardwareProfile.adaptiveMsaa(4) == 0 && HardwareProfile.adaptiveSkyWidth() == 512;
+			HardwareProfile.setGpuInfo("Apple M2 Pro", "Apple", false);
+			boolean medOk = HardwareProfile.adaptiveMsaa(4) == 2 && HardwareProfile.adaptiveSkyWidth() == 1024;
+			HardwareProfile.setGpuInfo("NVIDIA GeForce RTX 3050", "NVIDIA", true);
+			boolean highOk = HardwareProfile.adaptiveMsaa(4) == 4 && HardwareProfile.adaptiveSkyWidth() == 1024;
+			check("hardware: adaptive MSAA & skybox", lowOk && medOk && highOk && HardwareProfile.recommendedWorkerThreads() >= 1,
+					"LOW=0/512 MED=2/1024 HIGH=4/1024");
+		} finally {
+			HardwareProfile.setGpuInfo(prevR, "unknown", prevC);
+		}
 	}
 }

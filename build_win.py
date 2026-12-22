@@ -118,6 +118,12 @@ if __name__ == "__main__":
         run_tool("s3d.tools.FlightBench")
     elif action == "combat":
         run_tool("s3d.tools.CombatBench")
+    elif action == "core":
+        build_tools()
+        core_cp = f"{os.path.join(GAME_DIR, 'json.jar')};{CLASSES_DIR};{TOOLS_DIR}"
+        cmd = [JRE_JAVA, "-Djava.awt.headless=true", "-cp", core_cp, "s3d.tools.CoreSuite"]
+        print("[*] Running s3d.tools.CoreSuite...")
+        subprocess.run(cmd, check=True)
     elif action == "arena":
         run_tool("s3d.tools.AiArena", extra_args=sys.argv[2:])
     else:

@@ -150,13 +150,10 @@ public final class Renderer3D {
 		GL11.glEnable(GL11.GL_BLEND);
 		GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
 		fxShader.use().set("u_vp", identity).set("u_mode", 0);
-		GL11.glBegin(GL11.GL_QUADS);
-		GL11.glColor4f(0f, 0f, 0f, Math.min(1f, alpha));
-		GL11.glVertex2f(-1, -1);
-		GL11.glVertex2f(1, -1);
-		GL11.glVertex2f(1, 1);
-		GL11.glVertex2f(-1, 1);
-		GL11.glEnd();
+		batch.beginQuads();
+		batch.color(0f, 0f, 0f, Math.min(1f, alpha));
+		batch.quad(-1f, -1f, 0f, 0f, 0f, 1f, -1f, 0f, 1f, 0f, 1f, 1f, 0f, 1f, 1f, -1f, 1f, 0f, 0f, 1f);
+		batch.end();
 		GL11.glDisable(GL11.GL_BLEND);
 		GL20.glUseProgram(0);
 	}
@@ -269,7 +266,7 @@ public final class Renderer3D {
 		GL11.glBlendFunc(GL11.GL_ONE, GL11.GL_ONE);
 		GL11.glBindTexture(GL11.GL_TEXTURE_2D, whiteTex); // keeps the fx sampler bound to something valid
 		drawSystemLooks(sim);
-		clouds.draw(sim, fxShader);
+		clouds.draw(sim, fxShader, batch);
 		GL11.glBindTexture(GL11.GL_TEXTURE_2D, whiteTex);
 		fxShader.use().set("u_vp", cam.viewProj).set("u_tex", 0);
 		GL11.glBlendFunc(GL11.GL_ONE, GL11.GL_ONE);
@@ -344,13 +341,11 @@ public final class Renderer3D {
 				.set("u_levels", bits >= 8 ? 0f : (float) ((1 << bits) - 1)).set("u_dither", t.retroDither);
 	}
 
-	private static void fullScreenQuad() {
-		GL11.glBegin(GL11.GL_QUADS);
-		GL11.glTexCoord2f(0, 0); GL11.glVertex2f(-1, -1);
-		GL11.glTexCoord2f(1, 0); GL11.glVertex2f(1, -1);
-		GL11.glTexCoord2f(1, 1); GL11.glVertex2f(1, 1);
-		GL11.glTexCoord2f(0, 1); GL11.glVertex2f(-1, 1);
-		GL11.glEnd();
+	private void fullScreenQuad() {
+		batch.beginQuads();
+		batch.color(1f, 1f, 1f, 1f);
+		batch.quad(-1f, -1f, 0f, 0f, 0f, 1f, -1f, 0f, 1f, 0f, 1f, 1f, 0f, 1f, 1f, -1f, 1f, 0f, 0f, 1f);
+		batch.end();
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -386,12 +381,7 @@ public final class Renderer3D {
 				.set("u_nebA", t.nebulaColorA)
 				.set("u_nebB", t.nebulaColorB)
 				.set("u_nebStrength", t.nebulaStrength);
-		GL11.glBegin(GL11.GL_QUADS);
-		GL11.glVertex2f(-1, -1);
-		GL11.glVertex2f(1, -1);
-		GL11.glVertex2f(1, 1);
-		GL11.glVertex2f(-1, 1);
-		GL11.glEnd();
+		fullScreenQuad();
 		GL20.glUseProgram(0);
 		glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
 		skyNebA0 = t.nebulaColorA[0]; skyNebA1 = t.nebulaColorA[1]; skyNebA2 = t.nebulaColorA[2];
@@ -412,12 +402,7 @@ public final class Renderer3D {
 				.set("u_right", r.x, r.y, r.z).set("u_up", u.x, u.y, u.z).set("u_fwd", f.x, f.y, f.z)
 				.set("u_tanX", tanY * aspect).set("u_tanY", tanY)
 				.set("u_sunDir", sunNorm.x, sunNorm.y, sunNorm.z).set("u_sunColor", t.sunColor);
-		GL11.glBegin(GL11.GL_QUADS);
-		GL11.glVertex2f(-1, -1);
-		GL11.glVertex2f(1, -1);
-		GL11.glVertex2f(1, 1);
-		GL11.glVertex2f(-1, 1);
-		GL11.glEnd();
+		fullScreenQuad();
 		GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
 	}
 
@@ -1410,33 +1395,32 @@ public final class Renderer3D {
 		Vec3 focus = sim.command.focus;
 		float cx = (float) Math.floor(focus.x / step) * step, cz = (float) Math.floor(focus.z / step) * step;
 		fxShader.set("u_mode", 0);
-		GL11.glBegin(GL11.GL_LINES);
+		batch.beginLines();
 		for (float k = -extent; k <= extent; k += step) {
 			float a = 0.10f * blend * (1f - Math.abs(k) / extent);
-			GL11.glColor4f(0.3f * a, 0.6f * a, 0.8f * a, 1f);
-			GL11.glVertex3f(cx + k, y0, cz - extent);
-			GL11.glVertex3f(cx + k, y0, cz + extent);
-			GL11.glVertex3f(cx - extent, y0, cz + k);
-			GL11.glVertex3f(cx + extent, y0, cz + k);
+			float cr = 0.3f * a, cg = 0.6f * a, cb = 0.8f * a;
+			batch.line(cx + k, y0, cz - extent, cr, cg, cb, 1f, cx + k, y0, cz + extent, cr, cg, cb, 1f);
+			batch.line(cx - extent, y0, cz + k, cr, cg, cb, 1f, cx + extent, y0, cz + k, cr, cg, cb, 1f);
 		}
 		for (Ship3D s : sim.ships) {
 			if (!s.warship()) continue; // ships only: no wrecks, fighters, drones, swarms, station parts
 			boolean friend = s.owner == player.owner;
 			float a = 0.35f * blend;
-			GL11.glColor4f((friend ? 0.3f : 0.9f) * a, (friend ? 0.9f : 0.3f) * a, (friend ? 0.6f : 0.3f) * a, 1f);
+			float cr = (friend ? 0.3f : 0.9f) * a, cg = (friend ? 0.9f : 0.3f) * a, cb = (friend ? 0.6f : 0.3f) * a;
 			if (Math.abs(s.pos.y - y0) > 40f) {
-				GL11.glVertex3f(s.pos.x, s.pos.y, s.pos.z);
-				GL11.glVertex3f(s.pos.x, y0, s.pos.z);
+				batch.line(s.pos.x, s.pos.y, s.pos.z, cr, cg, cb, 1f, s.pos.x, y0, s.pos.z, cr, cg, cb, 1f);
 			}
 			a = 0.5f * blend;
-			GL11.glColor4f((friend ? 0.3f : 0.9f) * a, (friend ? 0.9f : 0.3f) * a, (friend ? 0.6f : 0.3f) * a, 1f);
+			cr = (friend ? 0.3f : 0.9f) * a; cg = (friend ? 0.9f : 0.3f) * a; cb = (friend ? 0.6f : 0.3f) * a;
 			float r = Math.max(25f, s.radius * 0.35f);
 			for (int i = 0; i < 16; i++) {
 				double a0 = i * Math.PI / 8, a1 = (i + 1) * Math.PI / 8;
-				GL11.glVertex3f(s.pos.x + (float) Math.cos(a0) * r, y0, s.pos.z + (float) Math.sin(a0) * r);
-				GL11.glVertex3f(s.pos.x + (float) Math.cos(a1) * r, y0, s.pos.z + (float) Math.sin(a1) * r);
+				batch.line(
+						s.pos.x + (float) Math.cos(a0) * r, y0, s.pos.z + (float) Math.sin(a0) * r, cr, cg, cb, 1f,
+						s.pos.x + (float) Math.cos(a1) * r, y0, s.pos.z + (float) Math.sin(a1) * r, cr, cg, cb, 1f
+				);
 			}
 		}
-		GL11.glEnd();
+		batch.end();
 	}
 }

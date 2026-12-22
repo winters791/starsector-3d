@@ -146,8 +146,36 @@ public final class ShipAI3D {
 	}
 
 	/** Reads the weapon layout once: which side to fight with, at what range, with which shot speed. */
+	private int lastWeaponSig;
+
+	/** Deterministic signature of currently active (non-disabled, non-empty) non-missile weapons. */
+	private static int activeWeaponSig(Ship3D s) {
+		int h = s.weapons.size();
+		for (int i = 0; i < s.weapons.size(); i++) {
+			WeaponMount m = s.weapons.get(i);
+			WeaponSpec3D w = m.spec;
+			if (!w.supported || w.pdOnly || w.flareLauncher || w.kind == WeaponSpec3D.Kind.MISSILE) continue;
+			boolean active = m.disabledFor <= 0f && (w.maxAmmo <= 0 || m.ammo >= 1f);
+			h = h * 31 + (active ? (i + 1) : -(i + 1));
+		}
+		return h;
+	}
+
+	private static boolean mountActive(WeaponMount m) {
+		return m.disabledFor <= 0f && (m.spec.maxAmmo <= 0 || m.ammo >= 1f);
+	}
+
 	public void profile(Ship3D s, Tuning t) {
 		profiled = true;
+		lastWeaponSig = activeWeaponSig(s);
+		boolean anyActiveGun = false;
+		for (WeaponMount m : s.weapons) {
+			WeaponSpec3D w = m.spec;
+			if (w.supported && !w.pdOnly && !w.flareLauncher && w.kind != WeaponSpec3D.Kind.MISSILE && mountActive(m)) {
+				anyActiveGun = true;
+				break;
+			}
+		}
 		float[] weight = new float[3];
 		float[] rangeSum = new float[3], speedSum = new float[3], leadSum = new float[3];
 		Vec3[] axes = {new Vec3(0, 0, -1), new Vec3(-1, 0, 0), new Vec3(1, 0, 0)};
@@ -162,6 +190,7 @@ public final class ShipAI3D {
 				missileRange = Math.max(missileRange, w.range);
 				continue;
 			}
+			if (anyActiveGun && !mountActive(m)) continue;
 			gunDps += dps(w) * (w.pd ? 0.5f : 1f);
 			float dps = dps(w) * (m.hardpoint ? 1.2f : 1f);
 			if (w.pd) dps *= 0.5f; // PD guns help, but don't decide how the ship fights
@@ -199,7 +228,7 @@ public final class ShipAI3D {
 		engageRange = Math.max(sizeFloor(s), weaponRange * t.aiRangeFrac);
 		if (axis == Axis.NOSE && hardpointDps > 0f && hardpointDps >= 0.3f * weight[0] / 1.15f) hardpointAim.scale(1f / hardpointDps);
 		else hardpointAim.set(0f, 0f, 0f);
-		profilePrimary(s, t, axes[best]);
+		profilePrimary(s, t, axes[best], anyActiveGun);
 	}
 
 	/**
@@ -211,13 +240,14 @@ public final class ShipAI3D {
 	/** Reach of the shortest and the longest primary gun (centre-based, 3D units). */
 	public float minRange, maxRange;
 
-	private void profilePrimary(Ship3D s, Tuning t, Vec3 axisLocal) {
+	private void profilePrimary(Ship3D s, Tuning t, Vec3 axisLocal, boolean activeOnly) {
 		float[] r = new float[s.weapons.size()], d = new float[r.length];
 		int n = 0;
 		for (int pass = 0; pass < 2 && n == 0; pass++) {
 			for (WeaponMount m : s.weapons) {
 				WeaponSpec3D w = m.spec;
 				if (!w.supported || w.pdOnly || w.flareLauncher || w.kind == WeaponSpec3D.Kind.MISSILE) continue;
+				if (activeOnly && !mountActive(m)) continue;
 				if (pass == 0 && w.pd && !m.hardpoint) continue;
 				float ang = (float) Math.acos(Math.max(-1f, Math.min(1f, m.restDir.dot(axisLocal))));
 				if (ang > m.halfArcRad + 0.09f) continue;
@@ -528,7 +558,8 @@ public final class ShipAI3D {
 	/** One frame: pick a target, steer, move and fight. */
 	public void step(Sim sim, Ship3D s, float dt) {
 		Tuning t = sim.tuning;
-		if (!profiled) profile(s, t);
+		int wSig = activeWeaponSig(s);
+		if (!profiled || wSig != lastWeaponSig) profile(s, t);
 		if (dt <= 0f) return;
 		reckless = s.sysReckless;
 		if (s.behaviour != null && SpawnBehaviours.step(this, sim, s, dt)) return; // construction swarms, ejecta, vortices
@@ -551,7 +582,8 @@ public final class ShipAI3D {
 	/** Phase 1 (thread-safe, read-only on other ships): compute target, flux/system intents, flight controls, and weapon aim. */
 	public void decide(Sim sim, Ship3D s, float dt) {
 		Tuning t = sim.tuning;
-		if (!profiled) profile(s, t);
+		int wSig = activeWeaponSig(s);
+		if (!profiled || wSig != lastWeaponSig) profile(s, t);
 		if (dt <= 0f) return;
 		reckless = s.sysReckless;
 		retarget -= dt;

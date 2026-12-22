@@ -29,8 +29,10 @@ final class CloudRenderer {
 	private final Vec3 tA = new Vec3(), tB = new Vec3(), dir = new Vec3(), at = new Vec3(), fwd = new Vec3();
 	private Vec3 camR, camU, camPos;
 	private float time;
+	private DynamicBatch batch;
 
-	void draw(Sim sim, Shader fx) {
+	void draw(Sim sim, Shader fx, DynamicBatch batch) {
+		this.batch = batch;
 		boolean any = false;
 		for (Ship3D s : sim.ships) if (look(s) != null) any = true;
 		if (!any) return;
@@ -60,12 +62,12 @@ final class CloudRenderer {
 		// subtracted: they sink the glows to crimson and darken whatever is behind.
 		fx.set("u_mode", 9);
 		GL14.glBlendEquation(GL14.GL_FUNC_REVERSE_SUBTRACT);
-		GL11.glBegin(GL11.GL_QUADS);
+		batch.beginQuads();
 		for (Ship3D s : sim.ships) {
 			SwarmLook l = look(s);
 			if (l != null && l.shroud) dark(s, l);
 		}
-		GL11.glEnd();
+		batch.end();
 		GL14.glBlendEquation(GL14.GL_FUNC_ADD);
 		GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
 	}
@@ -80,14 +82,14 @@ final class CloudRenderer {
 		} else {
 			fx.set("u_mode", pass == Pass.PIECES && shroud ? 9 : 2);
 		}
-		GL11.glBegin(GL11.GL_QUADS);
+		batch.beginQuads();
 		for (Ship3D s : sim.ships) {
 			SwarmLook l = look(s);
 			if (l == null || l.shroud != shroud) continue;
 			if (shroud) shroudPieces(s, l, pass, tex != 0);
 			else fragmentPieces(s, l, pass, tex != 0);
 		}
-		GL11.glEnd();
+		batch.end();
 	}
 
 	/** The ship's swarm look: the host's (vanilla's live parameters, once its effect exists), else vanilla's defaults; null = none. */
@@ -111,7 +113,7 @@ final class CloudRenderer {
 			for (int i = 0; i < count; i++) {
 				fragmentSpot(s, l, i, k, at);
 				float size = l.spriteSize * (0.75f + 0.25f * hash(s, i, 5)) * k;
-				GL11.glColor4f(l.color[0], l.color[1], l.color[2], 1f);
+				batch.color(l.color[0], l.color[1], l.color[2], 1f);
 				piece(at, size, angle(s, i, 60f), textured ? cell(s, i) : -1);
 			}
 			return;
@@ -205,7 +207,7 @@ final class CloudRenderer {
 			b *= nearFade(size);
 			if (b <= 0f) continue;
 			if (pass == Pass.PIECES) {
-				GL11.glColor4f(l.color[0], l.color[1], l.color[2], b);
+				batch.color(l.color[0], l.color[1], l.color[2], b);
 				piece(at, size, ang, c);
 			} else {
 				float glow = flashGlow(age - hash(s, id, 15) * 0.6f);
@@ -247,8 +249,8 @@ final class CloudRenderer {
 			float across = size * (1f + f);
 			a *= nearFade(across);
 			if (a <= 0f) continue;
-			GL11.glColor4f(SHROUD_DARK[0], SHROUD_DARK[1], SHROUD_DARK[2], alpha * a);
-			Renderer3D.quad(at, camR, camU, across * 0.5f);
+			batch.color(SHROUD_DARK[0], SHROUD_DARK[1], SHROUD_DARK[2], alpha * a);
+			batch.billboardQuad(at.x, at.y, at.z, camR.x, camR.y, camR.z, camU.x, camU.y, camU.z, across * 0.5f);
 		}
 	}
 
@@ -280,10 +282,10 @@ final class CloudRenderer {
 	/** A flashing piece: its bright copy, or the glow round it (vanilla: up to twice the flash radius across, half strength). */
 	private void flash(SwarmLook l, Pass pass, float glow, float b, float size, float ang, int cell, float k) {
 		if (pass == Pass.FLASH_COPY) {
-			GL11.glColor4f(l.flashCore[0], l.flashCore[1], l.flashCore[2], l.flashCore[3] * b * glow);
+			batch.color(l.flashCore[0], l.flashCore[1], l.flashCore[2], l.flashCore[3] * b * glow);
 			piece(at, size, ang, cell);
 		} else {
-			GL11.glColor4f(l.flashFringe[0], l.flashFringe[1], l.flashFringe[2], l.flashFringe[3] * b * glow * 0.5f);
+			batch.color(l.flashFringe[0], l.flashFringe[1], l.flashFringe[2], l.flashFringe[3] * b * glow * 0.5f);
 			piece(at, l.flashRadius * (0.5f + 0.5f * glow) * 2f * k * b, 0f, -1);
 		}
 	}
@@ -299,10 +301,12 @@ final class CloudRenderer {
 			v0 = (cell / 4) * 0.25f;
 			du = 0.25f;
 		}
-		GL11.glTexCoord2f(u0, v0 + du); GL11.glVertex3f(c.x - rx - ux, c.y - ry - uy, c.z - rz - uz);
-		GL11.glTexCoord2f(u0 + du, v0 + du); GL11.glVertex3f(c.x + rx - ux, c.y + ry - uy, c.z + rz - uz);
-		GL11.glTexCoord2f(u0 + du, v0); GL11.glVertex3f(c.x + rx + ux, c.y + ry + uy, c.z + rz + uz);
-		GL11.glTexCoord2f(u0, v0); GL11.glVertex3f(c.x - rx + ux, c.y - ry + uy, c.z - rz + uz);
+		batch.quad(
+				c.x - rx - ux, c.y - ry - uy, c.z - rz - uz, u0, v0 + du,
+				c.x + rx - ux, c.y + ry - uy, c.z + rz - uz, u0 + du, v0 + du,
+				c.x + rx + ux, c.y + ry + uy, c.z + rz + uz, u0 + du, v0,
+				c.x - rx + ux, c.y - ry + uy, c.z - rz + uz, u0, v0
+		);
 	}
 
 	private float angle(Ship3D s, int i, float maxTurn) {

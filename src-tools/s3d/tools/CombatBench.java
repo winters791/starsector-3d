@@ -40,17 +40,20 @@ public final class CombatBench {
 		if ("weaponScripts2".equals(only)) {
 			weaponScripts2(game, hulls, t);
 			System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+			if (failures > 0) System.exit(1);
 			return;
 		}
 		if ("systemsBatch2".equals(only)) {
 			systemsBatch2(game, hulls, t);
 			System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+			if (failures > 0) System.exit(1);
 			return;
 		}
 		if ("weaponScripts".equals(only) || "aiLoad".equals(only)) {
 			if ("weaponScripts".equals(only)) weaponScripts(game, hulls, t);
 			else aiLoad(game, t);
 			System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+			if (failures > 0) System.exit(1);
 			return;
 		}
 		if (System.getenv("S3D_AB") != null) {
@@ -62,12 +65,14 @@ public final class CombatBench {
 			aiCaution(game, hulls, t);
 			aiOpportunism(game, hulls, t);
 			System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+			if (failures > 0) System.exit(1);
 			return;
 		}
 		if (only != null && !only.isEmpty()) {
 			// Any other single check group by its method name (game, hulls, tuning), e.g. S3D_ONLY=stationAssault.
 			CombatBench.class.getDeclaredMethod(only, File.class, Map.class, Tuning.class).invoke(null, game, hulls, t);
 			System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+			if (failures > 0) System.exit(1);
 			return;
 		}
 		if (System.getenv("S3D_SKIRMISH_SWEEP") != null) {
@@ -123,6 +128,7 @@ public final class CombatBench {
 		aiLoad(game, t);
 		parallelDeterminism(game, t);
 		System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURE(S)");
+		if (failures > 0) System.exit(1);
 	}
 
 	/**
