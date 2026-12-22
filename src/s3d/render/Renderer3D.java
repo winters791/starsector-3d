@@ -116,10 +116,10 @@ public final class Renderer3D {
 		} catch (Throwable t) {
 			log.warn("S3D: vanilla button font unavailable, the fleet buttons use the HUD font", t);
 		}
-		hud = new HudRenderer(fxShader, font, victor, insignia);
+		hud = new HudRenderer(fxShader, font, victor, insignia, batch);
 		try { // the controls card: vanilla's title, button and body fonts
 			controlsCard = new ControlsCard(fxShader, BitmapFont.load("graphics/fonts/orbitron20aabold.fnt"),
-					BitmapFont.load("graphics/fonts/orbitron12bold.fnt"), BitmapFont.load("graphics/fonts/insignia15LTaa.fnt"));
+					BitmapFont.load("graphics/fonts/orbitron12bold.fnt"), BitmapFont.load("graphics/fonts/insignia15LTaa.fnt"), batch);
 		} catch (Throwable t) {
 			log.warn("S3D: vanilla UI fonts unavailable, no controls card", t);
 		}

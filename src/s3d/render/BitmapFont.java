@@ -161,4 +161,22 @@ public final class BitmapFont {
 			pen += (g.adv + (k + 1 < s.length() ? kern(ch, s.charAt(k + 1)) + TRACKING : 0)) * scale;
 		}
 	}
+
+	/** Batched equivalent of emit() for DynamicBatch (beginQuads/end) with this font's texture bound. */
+	public void emit(String s, float x, float yTop, float scale, DynamicBatch batch) {
+		float pen = Math.round(x), top = Math.round(yTop);
+		for (int k = 0; k < s.length(); k++) {
+			char ch = s.charAt(k);
+			Glyph g = glyph(ch);
+			if (g == null) continue;
+			if (g.w > 0 && g.h > 0) {
+				float x0 = pen + g.xoff * scale, x1 = x0 + g.w * scale;
+				float y1 = top - g.yoff * scale, y0 = y1 - g.h * scale;
+				float u0 = g.x / (float) pageW, u1 = (g.x + g.w) / (float) pageW;
+				float v0 = g.y / (float) pageH, v1 = (g.y + g.h) / (float) pageH;
+				batch.quad(x0, y0, 0f, u0, v1, x1, y0, 0f, u1, v1, x1, y1, 0f, u1, v0, x0, y1, 0f, u0, v0);
+			}
+			pen += (g.adv + (k + 1 < s.length() ? kern(ch, s.charAt(k + 1)) + TRACKING : 0)) * scale;
+		}
+	}
 }

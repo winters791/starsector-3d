@@ -83,4 +83,20 @@ public final class GlyphFont {
 			pen += advance * scale;
 		}
 	}
+
+	/** Batched equivalent of emit() for DynamicBatch (beginQuads/end) with the text shader bound. */
+	public void emit(String s, float x, float yTop, float scale, DynamicBatch batch) {
+		float pen = x;
+		for (int k = 0; k < s.length(); k++) {
+			char ch = s.charAt(k);
+			if (ch < FIRST || ch > LAST) ch = '?';
+			int i = ch - FIRST;
+			float u0 = (i % COLS) * cellW / (float) atlasW, v0 = (i / COLS) * cellH / (float) atlasH;
+			float u1 = u0 + cellW / (float) atlasW, v1 = v0 + cellH / (float) atlasH;
+			float x0 = pen - scale, x1 = pen + (cellW - 1) * scale;
+			float y0 = yTop - cellH * scale, y1 = yTop;
+			batch.quad(x0, y0, 0f, u0, v1, x1, y0, 0f, u1, v1, x1, y1, 0f, u1, v0, x0, y1, 0f, u0, v0);
+			pen += advance * scale;
+		}
+	}
 }

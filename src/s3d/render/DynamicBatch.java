@@ -72,6 +72,44 @@ public final class DynamicBatch {
 		buffer.clear();
 	}
 
+	public void beginTriangles() {
+		init();
+		primitiveMode = GL11.GL_TRIANGLES;
+		vertexCount = 0;
+		buffer.clear();
+	}
+
+	public void quad2d(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
+		quad(x0, y0, 0f, 0f, 0f, x1, y1, 0f, 0f, 0f, x2, y2, 0f, 0f, 0f, x3, y3, 0f, 0f, 0f);
+	}
+
+	public void line2d(float x0, float y0, float x1, float y1) {
+		if (vertexCount + 2 > maxQuads * 4) flush();
+		buffer.put(x0).put(y0).put(0f).put(0f).put(0f).put(curR).put(curG).put(curB).put(curA).put(curR2).put(curG2).put(curB2).put(1f);
+		buffer.put(x1).put(y1).put(0f).put(0f).put(0f).put(curR).put(curG).put(curB).put(curA).put(curR2).put(curG2).put(curB2).put(1f);
+		vertexCount += 2;
+	}
+
+	public void tri2d(float x0, float y0, float x1, float y1, float x2, float y2) {
+		if (vertexCount + 3 > maxQuads * 4) flush();
+		buffer.put(x0).put(y0).put(0f).put(0f).put(0f).put(curR).put(curG).put(curB).put(curA).put(curR2).put(curG2).put(curB2).put(1f);
+		buffer.put(x1).put(y1).put(0f).put(0f).put(0f).put(curR).put(curG).put(curB).put(curA).put(curR2).put(curG2).put(curB2).put(1f);
+		buffer.put(x2).put(y2).put(0f).put(0f).put(0f).put(curR).put(curG).put(curB).put(curA).put(curR2).put(curG2).put(curB2).put(1f);
+		vertexCount += 3;
+	}
+
+	public void polygon2d(float[] px, float[] py) {
+		for (int k = 1; k + 1 < px.length; k++) tri2d(px[0], py[0], px[k], py[k], px[k + 1], py[k + 1]);
+	}
+
+	public void fan2d(float cx, float cy, java.util.List<float[]> outline) {
+		int n = outline.size();
+		for (int i = 0; i < n; i++) {
+			float[] p = outline.get(i), q = outline.get((i + 1) % n);
+			tri2d(cx, cy, p[0], p[1], q[0], q[1]);
+		}
+	}
+
 	public void color(float r, float g, float b, float a) {
 		curR = r;
 		curG = g;

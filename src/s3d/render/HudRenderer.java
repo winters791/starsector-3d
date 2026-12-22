@@ -102,11 +102,14 @@ public final class HudRenderer {
 		}
 	}
 
-	HudRenderer(Shader fx, GlyphFont font, BitmapFont vanilla, BitmapFont buttonFont) {
+	private final DynamicBatch batch;
+
+	HudRenderer(Shader fx, GlyphFont font, BitmapFont vanilla, BitmapFont buttonFont, DynamicBatch batch) {
 		this.fx = fx;
 		this.font = font;
 		this.vanilla = vanilla;
 		this.buttonFont = buttonFont;
+		this.batch = batch;
 	}
 
 	public void render(Sim sim, PilotInput in, Info info, int w, int h) {
@@ -128,13 +131,10 @@ public final class HudRenderer {
 		float mapSize = sim.tuning.minimapSize;
 		if (p != null && mapSize > 0f) {
 			// Minimap backdrop goes under the line pass.
-			GL11.glBegin(GL11.GL_QUADS);
-			GL11.glColor4f(0.02f, 0.04f, 0.08f, 0.6f);
-			GL11.glVertex2f(14f, h - 14f - mapSize);
-			GL11.glVertex2f(14f + mapSize, h - 14f - mapSize);
-			GL11.glVertex2f(14f + mapSize, h - 14f);
-			GL11.glVertex2f(14f, h - 14f);
-			GL11.glEnd();
+			batch.beginQuads();
+			batch.color(0.02f, 0.04f, 0.08f, 0.6f);
+			batch.quad2d(14f, h - 14f - mapSize, 14f + mapSize, h - 14f - mapSize, 14f + mapSize, h - 14f, 14f, h - 14f);
+			batch.end();
 		}
 		if (p != null && !sim.spectating) {
 			drawShipPanel(sim, texts, bars); // its own backdrop and lines, under the rest
@@ -150,7 +150,7 @@ public final class HudRenderer {
 				}
 			}
 		}
-		GL11.glBegin(GL11.GL_LINES);
+		batch.beginLines();
 		if (p != null) {
 			if (!commanding) {
 				drawTargets(sim, w, h, texts);
@@ -175,17 +175,14 @@ public final class HudRenderer {
 			if (!commanding) drawIncoming(sim, w, h, texts);
 			else drawCommand(sim, in, w, h, texts, bars);
 		}
-		GL11.glEnd();
+		batch.end();
 		if (!bars.isEmpty()) {
-			GL11.glBegin(GL11.GL_QUADS);
+			batch.beginQuads();
 			for (float[] b : bars) {
-				GL11.glColor4f(b[4], b[5], b[6], b[7]);
-				GL11.glVertex2f(b[0], b[1]);
-				GL11.glVertex2f(b[2], b[1]);
-				GL11.glVertex2f(b[2], b[3]);
-				GL11.glVertex2f(b[0], b[3]);
+				batch.color(b[4], b[5], b[6], b[7]);
+				batch.quad2d(b[0], b[1], b[2], b[1], b[2], b[3], b[0], b[3]);
 			}
-			GL11.glEnd();
+			batch.end();
 		}
 		if (p != null && sim.camera.tactical && sim.command.fleetButtons) drawFleetButtons(sim.command, w, h, texts);
 		drawIcons();
@@ -337,7 +334,7 @@ public final class HudRenderer {
 		}
 	}
 
-	private static void diagonalTicks(float cx, float cy, float r0, float r1) {
+	private void diagonalTicks(float cx, float cy, float r0, float r1) {
 		float k = 0.7071f;
 		for (int sx = -1; sx <= 1; sx += 2) {
 			for (int sy = -1; sy <= 1; sy += 2) line(cx + sx * r0 * k, cy + sy * r0 * k, cx + sx * r1 * k, cy + sy * r1 * k);
@@ -692,20 +689,18 @@ public final class HudRenderer {
 			float fillA = on ? 0.95f : hot || confirm ? 0.9f : 0.82f;
 			float lift = on ? 0.12f : hot || confirm ? 0.05f : 0f;
 			// fills
-			GL11.glColor4f(BTN_FILL[0] + lift * 0.6f, BTN_FILL[1] + lift * 1.4f, BTN_FILL[2] + lift * 1.8f, fillA);
-			GL11.glBegin(GL11.GL_POLYGON);
-			for (int k = 0; k < lx.length; k++) GL11.glVertex2f(lx[k], ly[k]);
-			GL11.glEnd();
-			GL11.glBegin(GL11.GL_QUADS);
-			GL11.glVertex2f(ix0, iy0);
-			GL11.glVertex2f(ix1, iy0);
-			GL11.glVertex2f(ix1, iy1);
-			GL11.glVertex2f(ix0, iy1);
-			GL11.glEnd();
+			batch.beginTriangles();
+			batch.color(BTN_FILL[0] + lift * 0.6f, BTN_FILL[1] + lift * 1.4f, BTN_FILL[2] + lift * 1.8f, fillA);
+			batch.polygon2d(lx, ly);
+			batch.end();
+			batch.beginQuads();
+			batch.color(BTN_FILL[0] + lift * 0.6f, BTN_FILL[1] + lift * 1.4f, BTN_FILL[2] + lift * 1.8f, fillA);
+			batch.quad2d(ix0, iy0, ix1, iy0, ix1, iy1, ix0, iy1);
+			batch.end();
 			// frames
 			float edgeA = on || hot || confirm ? 1f : 0.7f;
 			float[] edge = confirm ? BTN_CONFIRM : BTN_EDGE;
-			GL11.glBegin(GL11.GL_LINES);
+			batch.beginLines();
 			color(edge, edgeA);
 			for (int k = 0; k < lx.length; k++) line(lx[k], ly[k], lx[(k + 1) % lx.length], ly[(k + 1) % ly.length]);
 			line(ix0, iy0, ix1, iy0);
@@ -718,7 +713,7 @@ public final class HudRenderer {
 			line(ix1 - in, iy0 + in, ix1 - in, iy1 - in);
 			line(ix1 - in, iy1 - in, ix0 + in, iy1 - in);
 			line(ix0 + in, iy1 - in, ix0 + in, iy0 + in);
-			GL11.glEnd();
+			batch.end();
 			HudIcons.Icon ic = HudIcons.get(assault ? "graphics/warroom/icon_search+destroy.png" : "graphics/warroom/icon_full_retreat.png");
 			if (ic != null) icon(ic, ix0 + 5f, iy0 + 5f, ix1 - 5f, iy1 - 5f, confirm ? BTN_CONFIRM : BTN_TEXT, on || hot ? 1f : 0.85f);
 			String label = assault ? "Full Assault!" : confirm ? "Confirm Retreat?" : "Full Retreat!";
@@ -756,14 +751,14 @@ public final class HudRenderer {
 		ellipse(g[0], g[1], 6f, 2.5f, 12);
 	}
 
-	private static void diamond(float x, float y, float k) {
+	private void diamond(float x, float y, float k) {
 		line(x, y + k, x + k, y);
 		line(x + k, y, x, y - k);
 		line(x, y - k, x - k, y);
 		line(x - k, y, x, y + k);
 	}
 
-	private static void dashed(float x0, float y0, float x1, float y1, float dash) {
+	private void dashed(float x0, float y0, float x1, float y1, float dash) {
 		float len = (float) Math.hypot(x1 - x0, y1 - y0);
 		if (len < 1f) return;
 		int n = (int) Math.min(200, len / dash);
@@ -773,7 +768,7 @@ public final class HudRenderer {
 		}
 	}
 
-	private static void square(float[] col, float a, float x, float y, float k) {
+	private void square(float[] col, float a, float x, float y, float k) {
 		color(col, a);
 		line(x - k, y - k, x + k, y - k);
 		line(x + k, y - k, x + k, y + k);
@@ -1060,21 +1055,18 @@ public final class HudRenderer {
 		for (s3d.core.WeaponGroup3D g : p.groups) for (WeaponMount wm : g.mounts) HudIcons.get(wm.spec.iconSprites);
 
 		// Backdrop: darker at the bottom edge, fading upward (the hologram is additive and needs it).
-		GL11.glBegin(GL11.GL_QUADS);
+		batch.beginQuads();
 		shade(m - 6f, 0f, m + holoW + 4f, 0f, m + holoW + 4f, holoY + holoH + 4f, m - 6f, holoY + holoH + 4f, top);
 		shade(slant0, 0f, right, 0f, right, ruleY, ruleX, ruleY, top);
 		shade(ruleX, ruleY, right, ruleY, right, top, ruleX, top, top);
 		if (p.selectedGroup >= 0 && p.selectedGroup < p.groups.size()) { // selected group: a band along the divider
 			float yt = ruleY - headH - p.selectedGroup * rowH + 1f, yb = yt - rowH + 2f;
-			GL11.glColor4f(HOLO[0], HOLO[1], HOLO[2], 0.1f);
-			GL11.glVertex2f(slant0 + PANEL_SLANT * yb + 3f, yb);
-			GL11.glVertex2f(right - 6f, yb);
-			GL11.glVertex2f(right - 6f, yt);
-			GL11.glVertex2f(slant0 + PANEL_SLANT * yt + 3f, yt);
+			batch.color(HOLO[0], HOLO[1], HOLO[2], 0.1f);
+			batch.quad2d(slant0 + PANEL_SLANT * yb + 3f, yb, right - 6f, yb, right - 6f, yt, slant0 + PANEL_SLANT * yt + 3f, yt);
 		}
-		GL11.glEnd();
+		batch.end();
 
-		GL11.glBegin(GL11.GL_LINES);
+		batch.beginLines();
 		color(HOLO, 0.55f);
 		line(slant0, 0f, ruleX, ruleY);
 		line(ruleX, ruleY, right, ruleY);
@@ -1233,21 +1225,21 @@ public final class HudRenderer {
 			}
 			if (maxAmmo > 0) texts.add(pt(ammo + "/" + maxAmmo, bx, rt - lh, ammo > 0 ? col : RED, 0.85f * a));
 		}
-		GL11.glEnd();
+		batch.end();
 	}
 
 	/** Backdrop quad (counter-clockwise from bottom left), alpha fading from the bottom edge to topY. */
-	private static void shade(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, float topY) {
+	private void shade(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, float topY) {
 		float[][] v = {{x0, y0}, {x1, y1}, {x2, y2}, {x3, y3}};
 		for (float[] q : v) {
 			float f = Math.max(0f, Math.min(1f, q[1] / Math.max(1f, topY)));
-			GL11.glColor4f(0.01f, 0.03f, 0.06f, 0.5f - 0.32f * f);
-			GL11.glVertex2f(q[0], q[1]);
+			batch.color(0.01f, 0.03f, 0.06f, 0.5f - 0.32f * f);
+			batch.vertex(q[0], q[1], 0f, 0f, 0f);
 		}
 	}
 
 	/** Vanilla's bar ends: a bracket at the start and a tick at the end. */
-	private static void barTicks(float x0, float x1, float y, float hgt) {
+	private void barTicks(float x0, float x1, float y, float hgt) {
 		line(x0 - 2f, y - 1f, x0 - 2f, y + hgt + 1f);
 		line(x0 - 2f, y - 1f, x0 + 1f, y - 1f);
 		line(x0 - 2f, y + hgt + 1f, x0 + 1f, y + hgt + 1f);
@@ -1255,7 +1247,7 @@ public final class HudRenderer {
 	}
 
 	/** Vanilla's slot shapes, sized by mount: ballistic square, energy circle, missile diamond, else a triangle. */
-	private static void mountIcon(String type, String size, float x, float y) {
+	private void mountIcon(String type, String size, float x, float y) {
 		float r = "LARGE".equals(size) ? 5.5f : "MEDIUM".equals(size) ? 4.5f : 3.5f;
 		switch (type != null ? type : "") {
 			case "BALLISTIC":
@@ -1370,7 +1362,7 @@ public final class HudRenderer {
 		}
 	}
 
-	private static void ellipse(float cx, float cy, float rx, float ry, int seg) {
+	private void ellipse(float cx, float cy, float rx, float ry, int seg) {
 		for (int i = 0; i < seg; i++) {
 			double a0 = i * 2 * Math.PI / seg, a1 = (i + 1) * 2 * Math.PI / seg;
 			line(cx + (float) Math.cos(a0) * rx, cy + (float) Math.sin(a0) * ry, cx + (float) Math.cos(a1) * rx, cy + (float) Math.sin(a1) * ry);
@@ -1400,23 +1392,22 @@ public final class HudRenderer {
 		return s[0] >= margin && s[0] <= w - margin && s[1] >= margin && s[1] <= h - margin;
 	}
 
-	private static void color(float[] c, float a) {
-		GL11.glColor4f(c[0], c[1], c[2], a);
+	private void color(float[] c, float a) {
+		batch.color(c[0], c[1], c[2], a);
 	}
 
-	private static void line(float x0, float y0, float x1, float y1) {
-		GL11.glVertex2f(x0, y0);
-		GL11.glVertex2f(x1, y1);
+	private void line(float x0, float y0, float x1, float y1) {
+		batch.line2d(x0, y0, x1, y1);
 	}
 
-	private static void circle(float cx, float cy, float r, int seg) {
+	private void circle(float cx, float cy, float r, int seg) {
 		for (int i = 0; i < seg; i++) {
 			double a0 = i * 2 * Math.PI / seg, a1 = (i + 1) * 2 * Math.PI / seg;
 			line(cx + (float) Math.cos(a0) * r, cy + (float) Math.sin(a0) * r, cx + (float) Math.cos(a1) * r, cy + (float) Math.sin(a1) * r);
 		}
 	}
 
-	private static void corner(float x, float y, float dx, float dy) {
+	private void corner(float x, float y, float dx, float dy) {
 		line(x, y, x + dx, y);
 		line(x, y, x, y + dy);
 	}
@@ -1456,13 +1447,10 @@ public final class HudRenderer {
 		GL11.glEnable(GL11.GL_TEXTURE_2D);
 		for (IconQuad q : icons) {
 			GL11.glBindTexture(GL11.GL_TEXTURE_2D, q.tex);
-			GL11.glBegin(GL11.GL_QUADS);
-			GL11.glColor4f(q.c[0], q.c[1], q.c[2], q.a);
-			GL11.glTexCoord2f(0f, 1f); GL11.glVertex2f(q.x0, q.y0);
-			GL11.glTexCoord2f(1f, 1f); GL11.glVertex2f(q.x1, q.y0);
-			GL11.glTexCoord2f(1f, 0f); GL11.glVertex2f(q.x1, q.y1);
-			GL11.glTexCoord2f(0f, 0f); GL11.glVertex2f(q.x0, q.y1);
-			GL11.glEnd();
+			batch.beginQuads();
+			batch.color(q.c[0], q.c[1], q.c[2], q.a);
+			batch.quad(q.x0, q.y0, 0f, 0f, 1f, q.x1, q.y0, 0f, 1f, 1f, q.x1, q.y1, 0f, 1f, 0f, q.x0, q.y1, 0f, 0f, 0f);
+			batch.end();
 		}
 		GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
 		fx.set("u_mode", 0);
@@ -1526,31 +1514,31 @@ public final class HudRenderer {
 		GL11.glEnable(GL11.GL_TEXTURE_2D);
 		if (font != null) {
 			GL11.glBindTexture(GL11.GL_TEXTURE_2D, font.texture);
-			GL11.glBegin(GL11.GL_QUADS);
+			batch.beginQuads();
 			for (Text t : texts) {
 				if (t.bmp != null) continue;
 				float x = t.centred ? t.x - font.width(t.s) * t.scale * 0.5f : t.x;
 				// Drop shadow keeps text readable over bright nebula and hulls.
-				GL11.glColor4f(0f, 0f, 0f, t.a * 0.7f);
-				font.emit(t.s, Math.round(x) + 1f, Math.round(t.y) - 1f, t.scale);
-				GL11.glColor4f(t.c[0], t.c[1], t.c[2], t.a);
-				font.emit(t.s, Math.round(x), Math.round(t.y), t.scale);
+				batch.color(0f, 0f, 0f, t.a * 0.7f);
+				font.emit(t.s, Math.round(x) + 1f, Math.round(t.y) - 1f, t.scale, batch);
+				batch.color(t.c[0], t.c[1], t.c[2], t.a);
+				font.emit(t.s, Math.round(x), Math.round(t.y), t.scale, batch);
 			}
-			GL11.glEnd();
+			batch.end();
 		}
 		for (BitmapFont bf : new BitmapFont[] {vanilla, buttonFont}) {
 			if (bf == null) continue;
 			GL11.glBindTexture(GL11.GL_TEXTURE_2D, bf.texture);
-			GL11.glBegin(GL11.GL_QUADS);
+			batch.beginQuads();
 			for (Text t : texts) {
 				if (t.bmp != bf) continue;
 				float x = t.centred ? t.x - bf.width(t.s, t.scale) * 0.5f : t.x;
-				GL11.glColor4f(0f, 0f, 0f, t.a * 0.7f);
-				bf.emit(t.s, x + t.scale, t.y - t.scale, t.scale);
-				GL11.glColor4f(t.c[0], t.c[1], t.c[2], t.a);
-				bf.emit(t.s, x, t.y, t.scale);
+				batch.color(0f, 0f, 0f, t.a * 0.7f);
+				bf.emit(t.s, x + t.scale, t.y - t.scale, t.scale, batch);
+				batch.color(t.c[0], t.c[1], t.c[2], t.a);
+				bf.emit(t.s, x, t.y, t.scale, batch);
 			}
-			GL11.glEnd();
+			batch.end();
 		}
 		GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
 		fx.set("u_mode", 0);

@@ -32,6 +32,7 @@ final class ControlsCard {
 
 	private final Shader fx;
 	private final BitmapFont title, head, body;
+	private final DynamicBatch batch;
 	private final Mat4 ortho = new Mat4();
 	private final List<T> texts = new ArrayList<>();
 
@@ -67,11 +68,12 @@ final class ControlsCard {
 		}
 	}
 
-	ControlsCard(Shader fx, BitmapFont title, BitmapFont head, BitmapFont body) {
+	ControlsCard(Shader fx, BitmapFont title, BitmapFont head, BitmapFont body, DynamicBatch batch) {
 		this.fx = fx;
 		this.title = title;
 		this.head = head;
 		this.body = body;
+		this.batch = batch;
 	}
 
 	/** Labels per action for each face; actions not listed aren't shown (debug and sandbox keys). */
@@ -147,11 +149,11 @@ final class ControlsCard {
 		// Panel: vanilla's cut corners (top left, bottom right), a title rule.
 		float cut = 16f * s;
 		float[] px = {x0 + cut, x1, x1, x1 - cut, x0, x0}, py = {y1, y1, y0 + cut, y0, y0, y1 - cut};
-		GL11.glColor4f(FILL[0], FILL[1], FILL[2], a);
-		GL11.glBegin(GL11.GL_POLYGON);
-		for (int k = 0; k < px.length; k++) GL11.glVertex2f(px[k], py[k]);
-		GL11.glEnd();
-		GL11.glBegin(GL11.GL_LINES);
+		batch.beginTriangles();
+		batch.color(FILL[0], FILL[1], FILL[2], a);
+		batch.polygon2d(px, py);
+		batch.end();
+		batch.beginLines();
 		color(EDGE, 0.85f * a);
 		for (int k = 0; k < px.length; k++) line(px[k], py[k], px[(k + 1) % px.length], py[(k + 1) % py.length]);
 		color(EDGE, 0.35f * a);
@@ -161,7 +163,7 @@ final class ControlsCard {
 		float ruleY = y1 - 44f * s;
 		color(EDGE, 0.5f * a);
 		line(x0 + 20f * s, ruleY, x1 - 20f * s, ruleY);
-		GL11.glEnd();
+		batch.end();
 
 		String name = command ? "COMMAND VIEW" : "COMBAT CONTROLS";
 		texts.add(new T(title, name, x0 + 24f * s, y1 - 14f * s, TITLE, a, -1));
@@ -194,18 +196,15 @@ final class ControlsCard {
 		caps.add(new Cap("LMENU", onKey.get("LMENU"), 1f, 3f, 1.5f));
 		if (!command || onKey.get("SPACE") != null) caps.add(new Cap("SPACE", onKey.get("SPACE"), 2.4f, 3f, 2.9f));
 		float numPitch = 40f * s;
-		GL11.glBegin(GL11.GL_QUADS);
+		batch.beginQuads();
 		for (Cap c : caps) {
 			float[] r = capRect(c, kx, ky, pitch, numPitch, capW, capH, rowH, s);
 			boolean used = c.label != null;
-			GL11.glColor4f(CAP_FILL[0], CAP_FILL[1], CAP_FILL[2], (used ? 0.55f : 0.18f) * a);
-			GL11.glVertex2f(r[0], r[1]);
-			GL11.glVertex2f(r[2], r[1]);
-			GL11.glVertex2f(r[2], r[3]);
-			GL11.glVertex2f(r[0], r[3]);
+			batch.color(CAP_FILL[0], CAP_FILL[1], CAP_FILL[2], (used ? 0.55f : 0.18f) * a);
+			batch.quad2d(r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]);
 		}
-		GL11.glEnd();
-		GL11.glBegin(GL11.GL_LINES);
+		batch.end();
+		batch.beginLines();
 		for (Cap c : caps) {
 			float[] r = capRect(c, kx, ky, pitch, numPitch, capW, capH, rowH, s);
 			boolean used = c.label != null;
@@ -216,7 +215,7 @@ final class ControlsCard {
 				line(r[0] + 3f * s, r[1] + 3f * s, r[2] - 3f * s, r[1] + 3f * s);
 			}
 		}
-		GL11.glEnd();
+		batch.end();
 		for (Cap c : caps) {
 			float[] r = capRect(c, kx, ky, pitch, numPitch, capW, capH, rowH, s);
 			boolean used = c.label != null;
@@ -242,25 +241,22 @@ final class ControlsCard {
 		// Strip: bound keys the picture doesn't show, then vanilla's own.
 		strip.put("TAB", "COMMAND MAP");
 		float sx = x0 + 34f * s, sy = y0 + 46f * s;
-		GL11.glBegin(GL11.GL_LINES);
+		batch.beginLines();
 		color(EDGE, 0.35f * a);
 		line(x0 + 20f * s, sy + 26f * s, x1 - 20f * s, sy + 26f * s);
-		GL11.glEnd();
+		batch.end();
 		for (Map.Entry<String, String> e : strip.entrySet()) {
 			String cap = capName(e.getKey(), mod);
 			float tw = head.width(cap, s) + 14f * s;
 			float[] r = {sx, sy - 13f * s, sx + tw, sy + 13f * s};
-			GL11.glBegin(GL11.GL_QUADS);
-			GL11.glColor4f(CAP_FILL[0], CAP_FILL[1], CAP_FILL[2], 0.55f * a);
-			GL11.glVertex2f(r[0], r[1]);
-			GL11.glVertex2f(r[2], r[1]);
-			GL11.glVertex2f(r[2], r[3]);
-			GL11.glVertex2f(r[0], r[3]);
-			GL11.glEnd();
-			GL11.glBegin(GL11.GL_LINES);
+			batch.beginQuads();
+			batch.color(CAP_FILL[0], CAP_FILL[1], CAP_FILL[2], 0.55f * a);
+			batch.quad2d(r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]);
+			batch.end();
+			batch.beginLines();
 			color(EDGE, 0.9f * a);
 			rect(r);
-			GL11.glEnd();
+			batch.end();
 			texts.add(new T(head, cap, (r[0] + r[2]) * 0.5f, sy + head.lineHeight * s * 0.42f, KEY, a, 0));
 			float lx = r[2] + 8f * s;
 			texts.add(new T(body, e.getValue(), lx, sy + body.lineHeight * s * 0.45f, TEXT, a, -1));
@@ -312,13 +308,11 @@ final class ControlsCard {
 		arc(outline, left + r, bot + r, r, 180f, 270f);
 		arc(outline, right - r, bot + r, r, 270f, 360f);
 		// button fills
-		GL11.glBegin(GL11.GL_TRIANGLE_FAN);
-		GL11.glColor4f(CAP_FILL[0], CAP_FILL[1], CAP_FILL[2], 0.35f * a);
-		GL11.glVertex2f(cx, cy);
-		for (float[] p : outline) GL11.glVertex2f(p[0], p[1]);
-		GL11.glVertex2f(outline.get(0)[0], outline.get(0)[1]);
-		GL11.glEnd();
-		GL11.glBegin(GL11.GL_LINES);
+		batch.beginTriangles();
+		batch.color(CAP_FILL[0], CAP_FILL[1], CAP_FILL[2], 0.35f * a);
+		batch.fan2d(cx, cy, outline);
+		batch.end();
+		batch.beginLines();
 		color(EDGE, 0.9f * a);
 		for (int i = 0; i < outline.size(); i++) {
 			float[] p = outline.get(i), q = outline.get((i + 1) % outline.size());
@@ -352,7 +346,7 @@ final class ControlsCard {
 			line(ex + dx, ey + dy, ex + dx - dx * 0.9f + dy * 0.6f, ey + dy - dy * 0.9f - dx * 0.6f);
 			line(ex + dx, ey + dy, ex + dx - dx * 0.9f - dy * 0.6f, ey + dy - dy * 0.9f + dx * 0.6f);
 		}
-		GL11.glEnd();
+		batch.end();
 
 		String[] lb = command ? new String[] {"LEFT", "SELECT", "DRAG: BOX"} : new String[] {"LEFT", "FIRE GROUP", null};
 		String[] rb = command ? new String[] {"RIGHT", "ORDER", "DRAG: HEIGHT"} : new String[] {"RIGHT", "SHIELD / PHASE", null};
@@ -387,25 +381,24 @@ final class ControlsCard {
 		}
 	}
 
-	private static void dot(float x, float y, float r) {
+	private void dot(float x, float y, float r) {
 		line(x - r, y, x + r, y);
 		line(x, y - r, x, y + r);
 	}
 
-	private static void rect(float[] r) {
+	private void rect(float[] r) {
 		line(r[0], r[1], r[2], r[1]);
 		line(r[2], r[1], r[2], r[3]);
 		line(r[2], r[3], r[0], r[3]);
 		line(r[0], r[3], r[0], r[1]);
 	}
 
-	private static void color(float[] c, float a) {
-		GL11.glColor4f(c[0], c[1], c[2], a);
+	private void color(float[] c, float a) {
+		batch.color(c[0], c[1], c[2], a);
 	}
 
-	private static void line(float x0, float y0, float x1, float y1) {
-		GL11.glVertex2f(x0, y0);
-		GL11.glVertex2f(x1, y1);
+	private void line(float x0, float y0, float x1, float y1) {
+		batch.line2d(x0, y0, x1, y1);
 	}
 
 	private void drawTexts() {
@@ -413,18 +406,18 @@ final class ControlsCard {
 		GL11.glEnable(GL11.GL_TEXTURE_2D);
 		for (BitmapFont bf : new BitmapFont[] {title, head, body}) {
 			GL11.glBindTexture(GL11.GL_TEXTURE_2D, bf.texture);
-			GL11.glBegin(GL11.GL_QUADS);
+			batch.beginQuads();
 			for (T t : texts) {
 				if (t.f != bf) continue;
 				float sc = textScale;
 				float wdt = bf.width(t.s, sc);
 				float x = t.align == 0 ? t.x - wdt * 0.5f : t.align > 0 ? t.x - wdt : t.x;
-				GL11.glColor4f(0f, 0f, 0f, t.a * 0.6f);
-				bf.emit(t.s, x + sc, t.y - sc, sc);
-				GL11.glColor4f(t.c[0], t.c[1], t.c[2], t.a);
-				bf.emit(t.s, x, t.y, sc);
+				batch.color(0f, 0f, 0f, t.a * 0.6f);
+				bf.emit(t.s, x + sc, t.y - sc, sc, batch);
+				batch.color(t.c[0], t.c[1], t.c[2], t.a);
+				bf.emit(t.s, x, t.y, sc, batch);
 			}
-			GL11.glEnd();
+			batch.end();
 		}
 		GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
 		fx.set("u_mode", 0);
